@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>使用手册 · 共览</title>
+<meta name="description" content="共览使用手册：启动方式、API 使用方法、指令集、存档格式与安全边界。">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152031;--muted:#5c687a;--line:#e5eaf1;--brand:#1f4d8f;--soft:#f6f8fb;--code:#0f1724}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.8 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:920px;margin:0 auto;padding:0 28px}
+header{border-bottom:1px solid var(--line)}
+.hd{max-width:920px;margin:auto;padding:16px 28px;display:flex;align-items:center;gap:20px}
+.brand{font-size:20px;font-weight:700;letter-spacing:2px;color:var(--ink)}
+.hd .back{margin-left:auto;font-size:14px;color:var(--muted)}
+.toc{background:var(--soft);border-bottom:1px solid var(--line)}
+.toc .wrap{padding-top:14px;padding-bottom:14px;display:flex;gap:22px;flex-wrap:wrap;font-size:13px}
+.toc a{color:var(--muted)}
+main{padding:56px 0 80px}
+h1{font-size:32px;font-weight:600;margin:0 0 10px}
+.sub{color:var(--muted);margin:0 0 48px}
+h2{font-size:22px;font-weight:600;margin:56px 0 16px;padding-top:14px;border-top:1px solid var(--line)}
+h3{font-size:16px;font-weight:600;margin:28px 0 10px}
+p{color:var(--muted);margin:0 0 14px}
+p.lead{color:var(--ink)}
+ul{color:var(--muted);padding-left:22px}
+li{margin:6px 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"WenQuanYi Micro Hei",monospace;font-size:13px;background:#eef2f8;padding:2px 6px;border-radius:4px;color:#244}
+pre{background:var(--code);color:#dbe6f5;border-radius:8px;padding:18px 20px;overflow:auto;font:12.5px/1.85 ui-monospace,SFMono-Regular,Menlo,Consolas,"WenQuanYi Micro Hei",monospace;margin:0 0 18px}
+pre code{background:transparent;color:inherit;padding:0;font-size:inherit}
+table{width:100%;border-collapse:collapse;font-size:13.5px;margin:0 0 18px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--soft);color:var(--ink);font-weight:600}
+td code{font-size:12px}
+.note{background:#f7f4ec;border:1px solid #e8dcbd;border-radius:8px;padding:16px 20px;font-size:14px;color:#6b5a35;margin:0 0 18px}
+.note b{color:#8a6d20}
+footer{border-top:1px solid var(--line);padding:26px 0;color:var(--muted);font-size:13px}
+@media(max-width:760px){.wrap,.hd{padding-left:20px;padding-right:20px}main{padding:36px 0 56px}h1{font-size:26px}table{font-size:12.5px}th,td{padding:8px}}
+</style>
+</head>
+<body>
+
+<header><div class="hd">
+  <div class="brand">共览</div><span style="color:var(--muted);font-size:14px">使用手册</span>
+  <a class="back" href="index.html">← 返回首页</a>
+</div></header>
+
+<div class="toc"><div class="wrap">
+  <a href="#run">启动</a><a href="#api">API 使用方法</a><a href="#commands">指令集</a>
+  <a href="#archive">存档格式</a><a href="#verify">验收</a><a href="#deploy">部署</a><a href="#safety">安全边界</a>
+</div></div>
+
+<main><div class="wrap">
+  <h1>使用手册</h1>
+  <p class="sub">给需要接入、部署或自行验证的人。只想知道产品能做什么，请看<a href="index.html">首页</a>。</p>
+
+  <h2 id="run">启动</h2>
+  <p class="lead">需要本机有 Chrome / Chromium。</p>
+  <pre><code>pip install -r requirements.txt
+python3 server.py
+# 打开 http://127.0.0.1:8765</code></pre>
+  <p>常用参数：</p>
+  <pre><code>python3 server.py --headful                 # 有界面
+python3 server.py --profile /path/to/dir   # 持久化登录态（Cookie）
+python3 server.py --port 9000 --chrome-port 9333
+python3 server.py --no-chrome              # 连已启动的 Chrome（--remote-debugging-port）</code></pre>
+  <p>所有接口都接受 <code>session</code>（默认 <code>default</code>）；不同会话是不同标签页，互相隔离。</p>
+
+  <h2 id="api">API 使用方法</h2>
+  <table>
+    <tr><th>方法</th><th>路径</th><th>作用</th></tr>
+    <tr><td>POST</td><td><code>/api/open</code></td><td><code>{"url":"..."}</code> 转接网页</td></tr>
+    <tr><td>POST</td><td><code>/api/command</code></td><td>下发指令（结构化或纯文本一行）</td></tr>
+    <tr><td>POST</td><td><code>/api/line</code></td><td><code>{"text":"click e1"}</code> 纯文本指令</td></tr>
+    <tr><td>GET</td><td><code>/api/state?since=0&amp;full=1</code></td><td>全量存档；<code>since=N</code> 时只返回 N 之后的 diff</td></tr>
+    <tr><td>GET</td><td><code>/api/stream?since=N</code></td><td>SSE 实时变更流（显式 chunked，Python 客户端也能逐条收）</td></tr>
+    <tr><td>GET</td><td><code>/api/archive?rev=N</code></td><td>任一版本完整存档 JSON（含 HTML）</td></tr>
+    <tr><td>GET</td><td><code>/api/health</code></td><td>会话列表</td></tr>
+  </table>
+
+  <h3>两种写法等价</h3>
+  <pre><code># 结构化
+curl -X POST localhost:8765/api/command -H 'Content-Type: application/json' \
+  -d '{"cmd":"type","ref":"e2","text":"你好"}'
+
+# 纯指令：AI 直接吐一行文本即可
+curl -X POST localhost:8765/api/command -H 'Content-Type: application/json' \
+  -d '{"line":"click e1"}'
+
+# 响应
+{"ok":true,"out":"CLICKED BUTTON …","rev":3,
+ "diff":{"base":2,"rev":3,"op":"diff","summary":"3 处变动","changes":[...]},
+ "state":{"url":"…","title":"…","text":"…","refs":{...}}}</code></pre>
+  <p>给 AI 的最小循环：<code>snapshot → 读 refs → 发 click/type → 读返回的 diff</code>。全程纯文本，不需要图片与视觉模型。</p>
+
+  <h2 id="commands">指令集</h2>
+  <table>
+    <tr><th>指令</th><th>说明</th></tr>
+    <tr><td><code>goto &lt;url&gt;</code> / <code>open &lt;url&gt;</code></td><td>转接网页</td></tr>
+    <tr><td><code>snapshot</code> / <code>save</code></td><td>重新采集全量内容</td></tr>
+    <tr><td><code>click &lt;ref&gt;</code></td><td>点击（元素自身 click，兼容 React/Vue）</td></tr>
+    <tr><td><code>realclick &lt;ref&gt;</code></td><td>CDP 真实鼠标坐标点击</td></tr>
+    <tr><td><code>type &lt;ref&gt; &lt;text&gt;</code></td><td>输入（native setter + input/change 事件）</td></tr>
+    <tr><td><code>press &lt;ref&gt; &lt;key&gt;</code></td><td>Enter / Tab / Escape 等</td></tr>
+    <tr><td><code>eval &lt;js&gt;</code></td><td>执行任意 JS 并返回结果</td></tr>
+    <tr><td><code>text</code></td><td>返回 body.innerText</td></tr>
+    <tr><td><code>wait &lt;ms&gt;</code> / <code>waitfor &lt;css&gt;</code></td><td>等待</td></tr>
+    <tr><td><code>scroll &lt;px&gt;</code> / <code>back</code> / <code>forward</code></td><td>滚动与历史</td></tr>
+    <tr><td><code>cookies</code></td><td>查看当前域 Cookie</td></tr>
+    <tr><td><code>screenshot</code></td><td>按需截图（非主链路）</td></tr>
+  </table>
+  <p><code>instruct_browser.py</code> 是同一套指令的纯 CLI / stdin-stdout 版，不启 HTTP，适合直接接 agent：</p>
+  <pre><code>echo 'goto https://example.com' | python3 instruct_browser.py --jsonl
+python3 instruct_browser.py --repl --profile /path/to/profile --headful</code></pre>
+
+  <h2 id="archive">存档格式</h2>
+  <p>每次采集写一份「整站」存档，不是逐帧截图：</p>
+  <pre><code>data/&lt;session&gt;/rev-000001.json   # 完整 outerHTML、DOM 节点表、refs、文本、链接、图片、meta
+data/&lt;session&gt;/latest.json       # 当前版本指针
+data/&lt;session&gt;/shot-N.png        # 仅在调用 screenshot 时产生</code></pre>
+  <p>相邻版本按稳定 key 比对，只输出 add / remove / change；稳定 key 不含易变文本，插入一行列表不会让后续节点集体误报变动。内存只留最近 60 版，磁盘保留全部，可回放、可比对、可离线查询。</p>
+  <p>用户侧「本地模拟」把这份 HTML 塞进禁脚本的沙箱 iframe，操作被转成指令回传服务器；真实 Chrome 执行后产生新 rev，再重建模拟。</p>
+
+  <h2 id="verify">验收</h2>
+  <pre><code>pip install requests websocket-client playwright
+python3 verify_all.py     # 端口随机，不依赖外部服务
+# 期望：================ 27/27 PASS ================</code></pre>
+  <p>脚本自起一个带 JS 延迟渲染的本地目标站、主服务与真实 Chrome，再用 Playwright 驱动用户侧网页做 27 项断言；结果同时写入 <code>GITHUB_STEP_SUMMARY</code>。GitHub Actions 里每次提交自动跑，<b>验收通过才会部署发布页</b>，部署失败保留旧版本。</p>
+
+  <h2 id="deploy">部署</h2>
+  <p>本服务要跑一个真实 Chrome，内存是第一约束；静态托管和纯 Serverless 都不够。以下为优先顺序（均无需银行卡，认证以平台当期规则为准）：</p>
+  <table>
+    <tr><th>优先</th><th>平台</th><th>注册 / 关键限制</th></tr>
+    <tr><td>1</td><td>Hugging Face Spaces（Docker / CPU Basic）</td><td>邮箱 · 2 vCPU / 16GB · 48h 无访问休眠、磁盘不持久</td></tr>
+    <tr><td>2</td><td>Render Free</td><td>邮箱 · 512MB / 0.1 CPU · 15 分钟无请求休眠</td></tr>
+    <tr><td>3</td><td>三丰云免费云服</td><td>手机号 + 实名 · 每 5 天手动续期</td></tr>
+    <tr><td>4</td><td>Serv00</td><td>邮箱审核 · 512MB、90 天保号、TOS 禁代理/VPN</td></tr>
+  </table>
+  <p>Supabase 适合放存档元数据、鉴权与 Realtime 广播，不能跑 Chrome 进程；Cloudflare Workers Browser Rendering 免费档每天仅 10 分钟浏览器时长，只够验证链路。国内主机绑自定义域名需按当地要求备案。</p>
+
+  <h2 id="safety">安全边界</h2>
+  <div class="note">
+    <b>务必阅读</b><br>
+    默认只监听 <code>127.0.0.1</code>。任何能访问 API 的人等于拿到这台 Chrome 的完整控制权（读页面、执行 JS、读 Cookie），请勿直接暴露公网，也别在带敏感登录态的 Profile 上接入不可信调用方。<br>
+    目标站点的验证码、登录墙、反自动化策略照常生效；本工具不绕过任何风控，只是把浏览器能力以文本指令暴露出来。<br>
+    体感改善来自只回传结构化内容与增量、用户侧只连一个端点，<b>不是网络层穿透</b>。请只访问你有权访问的合规站点，并遵守当地法规与目标站 TOS；免费主机普遍禁止把服务当代理 / VPN / 隧道使用。<br>
+    采集到的页面内容属于目标站点，存档仅自用，勿公开分发。
+  </div>
+</div></main>
+
+<footer><div class="wrap">© 2026 共览 · MIT · <a href="https://github.com/liuyiming2024/ai-instruct-browser">GitHub</a></div></footer>
+</body>
+</html>

@@ -120,7 +120,7 @@ th.join(timeout=5)
 check('GET /api/stream SSE 推变动', len(sse)>=1, [d['summary'] for d in sse])
 
 check('GET /publish 发布页', requests.get(B+'/publish',timeout=10).status_code==200
-      and '纯指令' in requests.get(B+'/publish',timeout=10).text)
+      and '授权给 AI' in requests.get(B+'/publish',timeout=10).text)
 
 # ---------- 4. 真浏览器驱动「用户侧网页」 ----------
 base_rev = requests.get(B+'/api/state',timeout=10).json()['rev']
@@ -174,7 +174,16 @@ with sync_playwright() as p:
     pp.goto(B+'/publish', wait_until='networkidle', timeout=20000)
     check('发布页移动端可渲染', pp.locator('h1').is_visible() and len(perr)==0,
           pp.title())
-    check('发布页含 API/部署/边界', all(pp.locator('#'+x).count() for x in ('api','deploy','limit')))
+    check('发布页面向用户而非开发者',
+          all(pp.locator('#'+x).count() for x in ('capabilities','start','trust'))
+          and 'curl' not in pp.content() and 'pip install' not in pp.content()
+          and 'API' not in pp.locator('body').inner_text()
+          and pp.locator('a[href="manual.html"]').count() >= 1)
+    # 使用手册是子页，不放首页开头
+    m = requests.get(B+'/manual',timeout=10)
+    check('使用手册子页可访问且含 API 使用方法',
+          m.status_code==200 and 'API 使用方法' in m.text and 'curl' in m.text,
+          'status=%s len=%s'%(m.status_code,len(m.text)))
     br.close()
 
 # ---------- 5. CLI 版 ----------

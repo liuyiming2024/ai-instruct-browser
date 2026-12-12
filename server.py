@@ -630,6 +630,9 @@ class Handler(BaseHTTPRequestHandler):
         if p in ("/publish", "/docs", "/docs/index.html"):
             return self._file(os.path.join(ROOT, "docs", "index.html"),
                               "text/html; charset=utf-8")
+        if p in ("/manual", "/manual.html", "/docs/manual.html"):
+            return self._file(os.path.join(ROOT, "docs", "manual.html"),
+                              "text/html; charset=utf-8")
 
         if p == "/api/state":
             s = get_session((q.get("session") or ["default"])[0])
