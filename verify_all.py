@@ -123,9 +123,25 @@ check('GET /publish 发布页', requests.get(B+'/publish',timeout=10).status_cod
       and '共用一个浏览器' in requests.get(B+'/publish',timeout=10).text)
 w = requests.get(B+'/api/whoami',timeout=10).json()
 check('账号接入状态端点 /api/whoami', w['ok'] and w['auth_required'] is False
-      and 'login.html' in w['login'], str(w)[:120])
-check('health 标注闸门状态',
-      requests.get(B+'/api/health',timeout=10).json().get('auth_required') is False)
+      and 'login.html' in w['login'] and w['account'] == 'local', str(w)[:120])
+check('health 标注闸门状态与账号归属',
+      requests.get(B+'/api/health',timeout=10).json().get('auth_required') is False
+      and requests.get(B+'/api/health',timeout=10).json().get('account') == 'local')
+
+# 账号/空间分开：另一个空间是独立会话、独立存档，且会话名不能穿越目录
+r2 = requests.post(B+'/api/open?session=space2',
+                   json={'url':'http://127.0.0.1:%d/'%TARGET_PORT}, timeout=60).json()
+h2 = requests.get(B+'/api/health',timeout=10).json()
+check('不同空间是独立会话', r2.get('ok') and 'default' in h2['sessions']
+      and 'space2' in h2['sessions'], h2['sessions'])
+st2 = requests.get(B+'/api/state?session=space2',timeout=10).json()
+check('空间间存档互不串号', st2['ok'] and '合规示例站' in (st2['state'].get('text') or ''))
+requests.get(B+'/api/state?session=..%2F..%2Fevil',timeout=10)
+h3 = requests.get(B+'/api/health',timeout=10).json()
+check('会话名做路径清洗，防目录穿越',
+      all('/' not in x and '..' not in x for x in h3['sessions'])
+      and not os.path.exists(os.path.join(os.path.dirname(APP), 'evil')),
+      h3['sessions'])
 
 # ---------- 4. 真浏览器驱动「用户侧网页」 ----------
 base_rev = requests.get(B+'/api/state',timeout=10).json()['rev']
@@ -135,8 +151,13 @@ with sync_playwright() as p:
     pg = br.new_page(viewport={'width':1280,'height':900})
     errs = []
     pg.on('pageerror', lambda ex: errs.append(str(ex)))
-    pg.goto(B+'/', wait_until='networkidle', timeout=30000)
+    pg.goto(B+'/', wait_until='domcontentloaded', timeout=30000)
     check('用户侧网页打开无 JS 异常', len(errs)==0, errs[:2])
+    pg.wait_for_function("() => document.querySelector('#acct')?.textContent !== '…'", timeout=15000)
+    check('工作台显示当前账号与「我的空间」',
+          pg.locator('#acct').count() == 1 and pg.locator('#space').count() == 1
+          and len(pg.locator('#acct').inner_text().strip()) > 0,
+          pg.locator('#acct').inner_text())
     check('本地模拟视图默认展示', pg.locator('#mirrorWrap').is_visible())
     pg.wait_for_function("() => document.querySelector('#mirror')?.srcdoc?.length > 200", timeout=15000)
     srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")

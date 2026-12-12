@@ -86,6 +86,15 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...</code
   <pre><code>{"ok":false,"error":"login required",
  "login":"https://liuyiming2024.github.io/login.html"}</code></pre>
   <p><code>GET /api/whoami</code> 可查当前接入状态（<code>auth_required</code> / <code>signed_in</code>）。AI 或脚本调用 API 时，把主站登录得到的令牌放在 <code>x-session</code> 头即可：<code>Authorization</code> 里放的是网关 key，不能塞会话令牌。</p>
+  <h3>不同账号要分开</h3>
+  <p class="lead">「共用一个浏览器」是人和 AI 共用，不是不同用户共用。</p>
+  <ul>
+    <li><b>归属</b>：会话 key 为 <code>uid/name</code>，<code>uid</code> 由服务端 <code>whoami</code> 问出；前端传的 <code>session</code> 只当 <code>name</code>，无法自报别人的账号。</li>
+    <li><b>实例</b>：每个账号懒启动一台独立 Chrome 与独立 <code>user-data-dir</code>（端口进程内递增）。共用一台 Chrome 就等于共用 Cookie 与目标站登录态。</li>
+    <li><b>存档</b>：<code>data/&lt;uid&gt;/&lt;name&gt;/</code>，会话名经 <code>safe_name()</code> 清洗，不接受路径分隔符。</li>
+  </ul>
+  <p><code>/api/health</code> 只返回本账号的会话名；<code>/api/whoami</code> 给出 <code>account</code> / <code>nick</code> / <code>role</code> / <code>status</code>。工作台顶栏显示当前账号，并可在「我的空间」里切换或新建自己的空间；未开启闸门时统一归到 <code>local</code>。</p>
+  <p>前端把令牌放进 <code>x-session</code> 头。因 <code>EventSource</code> 不能自定义头，变更流改用 <code>fetch</code> 读流；返回 401 时工作台提示前往统一登录页。</p>
   <div class="note"><b>边界</b>：发布页与主站同源时能直接显示账号；浏览器服务若部署在别的域名，前端与它不同源，需由调用方自持令牌并通过 <code>x-session</code> 交给 API。闸门只做身份校验，不做跨项目权限判定；细粒度权限仍由各项目服务端的 <code>acl_require</code> 负责。</div>
 
   <h2 id="api">API 使用方法</h2>

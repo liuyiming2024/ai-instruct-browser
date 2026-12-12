@@ -7,6 +7,22 @@ const qs = new URLSearchParams(location.search);
 const SESSION = qs.get('session') || 'default';
 const API = p => p + (p.includes('?') ? '&' : '?') + 'session=' + encodeURIComponent(SESSION);
 
+/* 与主站 assets/identity.js 共用同一份令牌（同源 localStorage）。
+   账号由服务端从令牌问出来，前端传的 session 只是「我自己的第几个空间」。 */
+const TOKEN = localStorage.getItem('wxlg_sb_token') || sessionStorage.getItem('wxlg_sb_token') || '';
+const H = TOKEN ? {'x-session': TOKEN} : {};
+const req = (p, opts = {}) => {
+  opts.headers = Object.assign({}, H, opts.headers || {});
+  return fetch(p, opts).then(r => {
+    if (r.status === 401) {
+      status('请先登录全站统一账号', true);
+      const d = {ok:false, error:'login required', login:'https://liuyiming2024.github.io/login.html'};
+      return r.json().catch(() => d).then(x => { throw new Error('NEED_LOGIN:' + (x.login || d.login)); });
+    }
+    return r;
+  });
+};
+
 let rev = 0;
 let nodes = new Map();       // key -> node
 let order = [];              // 渲染顺序（DFS）
@@ -73,7 +89,7 @@ function renderMeta() {
 }
 
 function loadFull() {
-  return fetch(API('/api/state?full=1')).then(r => r.json()).then(d => {
+  return req(API('/api/state?full=1')).then(r => r.json()).then(d => {
     if (!d.ok) throw new Error(d.error || 'state 失败');
     rev = d.rev;
     const st = d.state;
@@ -93,7 +109,7 @@ function loadFull() {
  */
 function renderMirror() {
   if (currentView !== 'mirror') return;
-  fetch(API('/api/archive?rev=' + rev)).then(r => r.json()).then(a => {
+  req(API('/api/archive?rev=' + rev)).then(r => r.json()).then(a => {
     if (!a || a.rev !== rev || !a.html) return;
     const base = (a.url || '').replace(/"/g, '&quot;');
     const guard = `<base href="${base}"><style>
@@ -219,21 +235,40 @@ function pushDiff(d) {
   $('#diffInfo').textContent = d.summary;
 }
 
-/* ---------------- SSE 变更同步 ---------------- */
-function connectStream() {
-  if (es) es.close();
-  es = new EventSource(API('/api/stream?since=' + rev));
-  es.onmessage = e => {
-    try { pushDiff(JSON.parse(e.data)); } catch (_) {}
-  };
-  es.onerror = () => { status('同步断开，重试中…', true); };
-  es.onopen = () => { status('rev ' + rev + ' · 已连接'); };
+/* ---------------- SSE 变更同步 ----------------
+ * EventSource 不能带自定义头，账号令牌送不出去；改用 fetch 读流，
+ * 浏览器自动解 chunked，剩下就是标准 SSE 的 data: 分块。 */
+async function connectStream() {
+  if (es) es.abort();
+  const ctl = new AbortController();
+  es = ctl;
+  try {
+    const r = await req(API('/api/stream?since=' + rev), {signal: ctl.signal});
+    status('rev ' + rev + ' · 已连接');
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const line = block.split('\n').find(x => x.startsWith('data: '));
+        if (line) { try { pushDiff(JSON.parse(line.slice(6))); } catch (_) {} }
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') status('同步断开，重试中…', true);
+  }
+  if (es === ctl) setTimeout(connectStream, 1500);
 }
 
 /* ---------------- 指令 ---------------- */
 function send(line) {
   if (!line.trim()) return;
-  return fetch(API('/api/command'), {
+  return req(API('/api/command'), {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({session:SESSION, line})
   }).then(r => r.json()).then(d => {
@@ -288,4 +323,46 @@ $('#actType').onclick = () => {
 $('#actInput').onkeydown = e => { if (e.key === 'Enter') $('#actType').click(); };
 $('#actClose').onclick = () => { $('#actbar').hidden = true; };
 
-loadFull().then(connectStream).catch(e => status('初始化失败: ' + e, true));
+/* ---------------- 账号与「我的空间」 ----------------
+ * 服务端按账号把浏览器、Cookie、存档全部分开；这里只让用户在
+ * 自己名下的多个空间之间切换，看不到也切不到别人的。 */
+function initAccount() {
+  req('/api/whoami').then(r => r.json()).then(d => {
+    if (!d.ok) return;
+    $('#acct').textContent = d.nick || d.account || '未登录';
+    $('#acct').title = '当前账号：' + (d.nick || d.account) +
+      (d.auth_required ? '' : '（本机模式）');
+    return req('/api/health').then(r => r.json()).then(h => {
+      const sel = $('#space');
+      sel.innerHTML = '';
+      const names = Array.from(new Set((h.sessions || []).concat([SESSION])));
+      names.forEach(n => {
+        const o = document.createElement('option');
+        o.value = n; o.textContent = n;
+        if (n === SESSION) o.selected = true;
+        sel.appendChild(o);
+      });
+      const add = document.createElement('option');
+      add.value = '__new__'; add.textContent = '＋ 新建空间';
+      sel.appendChild(add);
+    });
+  }).catch(() => { $('#acct').textContent = '未登录'; });
+  $('#space').onchange = e => {
+    let v = e.target.value;
+    if (v === '__new__') {
+      v = (prompt('新空间名称（字母、数字、-、_）', 'space2') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+      if (!v) return;
+    }
+    location.search = '?session=' + encodeURIComponent(v);
+  };
+}
+
+initAccount();
+loadFull().then(connectStream).catch(e => {
+  const m = String(e && e.message || e);
+  if (m.startsWith('NEED_LOGIN:')) {
+    $('#cmdout').textContent = '需要登录全站统一账号：' + m.slice(11);
+  } else {
+    status('初始化失败: ' + e, true);
+  }
+});

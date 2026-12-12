@@ -65,6 +65,20 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 
 开启后 `/api/*`（除 `/api/health`）都要求 `x-session` 头，服务端拿它问一次 `whoami` RPC，通过才放行（缓存 60s）；未登录返回 401 并给出 `login` 地址。AI/脚本调用时把主站登录得到的令牌放在 `x-session`，不要放进 `Authorization`（那是网关 key）。`GET /api/whoami` 可查接入状态。
 
+### 不同账号必须分开
+
+「共用一个浏览器」指**人和 AI** 共用，不是**不同用户**共用。隔离是三层硬约束：
+
+| 层 | 做法 |
+| --- | --- |
+| 归属 | 会话 key = `uid/name`。`uid` 由服务端 `whoami` 问出来，前端传的 `session` 只当 `name`，自报别人的 uid 无效 |
+| 实例 | 每个账号懒启动**一台独立 Chrome + 独立 user-data-dir**（端口进程内递增）。共用一台 Chrome 就等于共用 Cookie / 登录态 / 目标站会话 |
+| 存档 | 落在 `data/<uid>/<name>/`，会话名经 `safe_name()` 清洗，不接受路径分隔符 |
+
+`/api/health` 只列本账号的会话；`/api/whoami` 返回 `account`/`nick`/`role`/`status`。工作台顶栏显示当前账号，并提供「我的空间」切换（同一账号下多个独立空间）。未开启闸门时统一归到 `local`，保持单人本地开箱即用。
+
+前端把主站令牌放进 `x-session` 头；因 EventSource 不能自定义头，变更流改用 `fetch` 读流（浏览器自动解 chunked）。401 时工作台提示去统一登录页。
+
 边界：发布页与主站同源能直接显示账号；浏览器服务部署在别的域名时，由调用方自持令牌交给 API。闸门只校验身份，细粒度权限仍归各项目服务端的 `acl_require`。
 
 ## 快速开始

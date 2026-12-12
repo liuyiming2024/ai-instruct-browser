@@ -21,6 +21,7 @@ import base64
 import copy
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -359,15 +360,16 @@ def diff_states(old, new):
 # ------------------------------------------------------------------ 会话
 
 class Session:
-    def __init__(self, name, cdp):
+    def __init__(self, name, cdp, directory):
         self.name = name
+        self.uid = name.split("/", 1)[0]     # 归属账号，用于 health 过滤
         self.cdp = cdp
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
         self.rev = 0
         self.states = {}     # rev -> 全量 state（内存）
         self.diffs = {}      # rev -> diff
-        self.dir = os.path.join(DATA, name)
+        self.dir = directory
         os.makedirs(self.dir, exist_ok=True)
         cdp.call("Page.enable")
         cdp.call("Runtime.enable")
@@ -529,29 +531,80 @@ class Session:
         raise ValueError("未知指令: " + cmd)
 
 
-SESSIONS = {}
+SESSIONS = {}            # "uid/name" -> Session
 SESS_LOCK = threading.Lock()
+BROWSERS = {}            # uid -> {port, proc, profile}：一个账号一台独立 Chrome
+BROWSER_LOCK = threading.Lock()
 CHROME_PORT = 9222
+HEADFUL = False
+NO_CHROME = False
 
 
-def chrome_base():
-    return "http://127.0.0.1:%d" % CHROME_PORT
+def chrome_base(port=None):
+    return "http://127.0.0.1:%d" % (port if port is not None
+                                    else (BROWSERS.get("local") or {}).get("port", CHROME_PORT))
 
 
-def new_tab(url="about:blank"):
-    b = chrome_base()
+def safe_name(name):
+    """会话名只做路径片段，防目录穿越。"""
+    s = re.sub(r"[^A-Za-z0-9_-]", "", str(name or ""))[:40]
+    return s or "default"
+
+
+def safe_uid(uid):
+    return re.sub(r"[^A-Za-z0-9_-]", "", str(uid or ""))[:64] or "local"
+
+
+def get_browser(uid):
+    """每个账号一台独立 Chrome + 独立 user-data-dir。
+
+    ⚠ 这是「不同账号要分开」的实质：同一台 Chrome 只有一个用户目录，
+      共用就等于 Cookie / 登录态 / 目标站会话串号。所以按账号懒启动实例，
+      端口在进程内递增分配，绝不冲突。
+    """
+    with BROWSER_LOCK:
+        if uid in BROWSERS:
+            return BROWSERS[uid]["port"]
+        port = CHROME_PORT + len(BROWSERS)
+        proc = None
+        profile = ((os.environ.get("IB_LOCAL_PROFILE") if uid == "local" else None)
+                   or os.path.join(ROOT, ".chrome-profile-%s-%d" % (safe_uid(uid), port)))
+        if not NO_CHROME:
+            proc = start_chrome(port, profile, HEADFUL)
+        for _ in range(100):
+            try:
+                requests.get("http://127.0.0.1:%d/json/version" % port, timeout=0.5)
+                break
+            except Exception:
+                time.sleep(0.15)
+        else:
+            raise RuntimeError("账号浏览器调试端口未就绪: %d" % port)
+        BROWSERS[uid] = {"port": port, "proc": proc, "profile": profile}
+        return port
+
+
+def new_tab(port, url="about:blank"):
+    b = "http://127.0.0.1:%d" % port
     try:
         return requests.put(b + "/json/new?" + url, timeout=8).json()["webSocketDebuggerUrl"]
     except Exception:
         return requests.get(b + "/json/list", timeout=8).json()[0]["webSocketDebuggerUrl"]
 
 
-def get_session(name):
+def session_key(uid, name):
+    return safe_uid(uid) + "/" + safe_name(name)
+
+
+def get_session(uid, name):
+    uid, name = safe_uid(uid), safe_name(name)
+    key = session_key(uid, name)
     with SESS_LOCK:
-        if name in SESSIONS:
-            return SESSIONS[name]
-        s = Session(name, CDP(new_tab()))
-        SESSIONS[name] = s
+        if key in SESSIONS:
+            return SESSIONS[key]
+        port = get_browser(uid)
+        directory = os.path.join(DATA, uid, name)
+        s = Session(key, CDP(new_tab(port)), directory)
+        SESSIONS[key] = s
         s.capture()
         return s
 
@@ -590,13 +643,18 @@ IDENTITY_KEY = os.environ.get(
     "IB_IDENTITY_KEY", "sb_publishable_jPrK6j5l9NGbnLKcytTegg_di1njO8t")
 LOGIN_PAGE = "https://liuyiming2024.github.io/login.html"
 REQUIRE_AUTH = os.environ.get("IB_REQUIRE_AUTH", "0") in ("1", "true")
-_SESSION_CACHE = {}          # token -> (expire_at, ok)
+_SESSION_CACHE = {}          # token -> (expire_at, 身份对象)
 
 
-def identity_ok(tok):
-    """问统一身份服务：这个 x-session 现在有效吗。"""
+def identity(tok):
+    """问统一身份服务：这个 x-session 是谁。返回 {ok, id, nick, role, status}。
+
+    ⚠ 用户 id 是**服务端问出来的**，绝不接受调用方自报 ——
+      否则 ?session=别人的id 就能读别人的浏览器与存档。
+    """
+    none = {"ok": False, "id": None, "nick": None, "role": None, "status": None}
     if not tok:
-        return False
+        return none
     hit = _SESSION_CACHE.get(tok)
     if hit and hit[0] > time.time():
         return hit[1]
@@ -608,14 +666,17 @@ def identity_ok(tok):
                      "Content-Type": "application/json",
                      "x-session": tok},
             json={}, timeout=4)
-        ok = bool(r.ok and isinstance(r.json(), dict) and r.json().get("ok"))
+        d = r.json() if r.ok else {}
+        got = ({"ok": True, "id": d.get("id"), "nick": d.get("nick"),
+                "role": d.get("role"), "status": d.get("status")}
+               if isinstance(d, dict) and d.get("ok") and d.get("id") else none)
     except Exception:
         # 身份服务连不上 ≠ 用户没登录，保守拒绝但给出可辨认的错误
-        return False
-    _SESSION_CACHE[tok] = (time.time() + 60, ok)
+        return none
+    _SESSION_CACHE[tok] = (time.time() + 60, got)
     if len(_SESSION_CACHE) > 500:
         _SESSION_CACHE.clear()
-    return ok
+    return got
 
 
 # ----------------------------------------------------------------- HTTP
@@ -658,10 +719,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
-    def _gate(self):
+    def _ctx(self):
+        """当前账号上下文。uid 只从身份服务来，前端传什么都覆盖不了。"""
         if not REQUIRE_AUTH:
-            return True
-        return identity_ok(self.headers.get("x-session"))
+            return "local", {"ok": True, "id": "local", "nick": "本机",
+                             "role": None, "status": "active"}, True
+        ident = identity(self.headers.get("x-session"))
+        return (safe_uid(ident["id"]) if ident["ok"] else None), ident, ident["ok"]
 
     def _need_login(self):
         return self._send({"ok": False, "error": "login required",
@@ -671,8 +735,10 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         p = u.path
-        if p.startswith("/api/") and p != "/api/health" and not self._gate():
+        uid, ident, allowed = self._ctx()
+        if p.startswith("/api/") and p != "/api/health" and not allowed:
             return self._need_login()
+        want = (q.get("session") or ["default"])[0]
 
         if p in ("/", "/index.html"):
             return self._file(os.path.join(WEB, "index.html"), "text/html; charset=utf-8")
@@ -688,7 +754,7 @@ class Handler(BaseHTTPRequestHandler):
                               "text/html; charset=utf-8")
 
         if p == "/api/state":
-            s = get_session((q.get("session") or ["default"])[0])
+            s = get_session(uid, want)
             since = int((q.get("since") or ["0"])[0])
             full = (q.get("full") or ["0"])[0] in ("1", "true")
             with s.lock:
@@ -703,7 +769,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "diff": s.diffs.get(rev)})
 
         if p == "/api/archive":
-            s = get_session((q.get("session") or ["default"])[0])
+            s = get_session(uid, want)
             rev = int((q.get("rev") or ["0"])[0]) or s.rev
             path = os.path.join(s.dir, "rev-%06d.json" % rev)
             if not os.path.exists(path):
@@ -712,7 +778,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(json.load(f))
 
         if p == "/api/stream":
-            s = get_session((q.get("session") or ["default"])[0])
+            s = get_session(uid, want)
             since = int((q.get("since") or ["0"])[0])
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -756,13 +822,17 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if p == "/api/health":
-            return self._send({"ok": True, "sessions": list(SESSIONS),
+            mine = [k.split("/", 1)[1] for k in SESSIONS if k.startswith(uid + "/")]
+            return self._send({"ok": True, "sessions": mine,
                                "chrome": chrome_base(),
-                               "auth_required": REQUIRE_AUTH})
+                               "auth_required": REQUIRE_AUTH,
+                               "account": uid})
         if p == "/api/whoami":
-            tok = self.headers.get("x-session")
             return self._send({"ok": True, "auth_required": REQUIRE_AUTH,
-                               "signed_in": identity_ok(tok) if (REQUIRE_AUTH and tok) else False,
+                               "signed_in": bool(ident["ok"]),
+                               "account": uid, "nick": ident.get("nick"),
+                               "role": ident.get("role"),
+                               "status": ident.get("status"),
                                "login": LOGIN_PAGE})
 
         return self._send({"ok": False, "error": "unknown path"}, 404)
@@ -770,19 +840,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         p = u.path
-        if p.startswith("/api/") and not self._gate():
+        uid, ident, allowed = self._ctx()
+        if p.startswith("/api/") and not allowed:
             return self._need_login()
         b = self._body()
-        name = b.get("session") or "default"
+        name = (b.get("session")
+                or (parse_qs(u.query).get("session") or ["default"])[0])
 
         try:
             if p == "/api/open":
-                s = get_session(name)
+                s = get_session(uid, name)
                 r = s.command("goto", url=b.get("url", ""))
                 return self._send(r)
 
             if p == "/api/command":
-                s = get_session(name)
+                s = get_session(uid, name)
                 if "line" in b or b.get("cmd") == "line":
                     r = s.line(b.get("line") or b.get("text") or "")
                 else:
@@ -794,7 +866,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(r)
 
             if p == "/api/line":
-                s = get_session(name)
+                s = get_session(uid, name)
                 return self._send(s.line(b.get("text", "")))
 
             return self._send({"ok": False, "error": "unknown path"}, 404)
@@ -803,30 +875,22 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global CHROME_PORT
+    global CHROME_PORT, HEADFUL, NO_CHROME
     ap = argparse.ArgumentParser(description="纯指令网页浏览器中转站")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--chrome-port", type=int, default=9222)
-    ap.add_argument("--profile", help="Chrome 用户目录（持久化登录态）")
+    ap.add_argument("--profile", help="本机模式的 Chrome 用户目录")
     ap.add_argument("--headful", action="store_true")
     ap.add_argument("--no-chrome", action="store_true", help="连已启动的 Chrome")
     a = ap.parse_args()
 
     CHROME_PORT = a.chrome_port
+    HEADFUL = a.headful
+    NO_CHROME = a.no_chrome
+    if a.profile:
+        os.environ["IB_LOCAL_PROFILE"] = a.profile
     os.makedirs(DATA, exist_ok=True)
-    proc = None
-    if not a.no_chrome:
-        profile = a.profile or os.path.join(ROOT, ".chrome-profile-%d" % CHROME_PORT)
-        proc = start_chrome(CHROME_PORT, profile, a.headful)
-    for _ in range(100):
-        try:
-            requests.get(chrome_base() + "/json/version", timeout=0.5)
-            break
-        except Exception:
-            time.sleep(0.15)
-    else:
-        raise RuntimeError("Chrome 调试端口未就绪")
 
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
@@ -843,7 +907,9 @@ def main():
         pass
     finally:
         srv.server_close()
-        if proc:
+        with BROWSER_LOCK:
+            procs = [b["proc"] for b in BROWSERS.values() if b["proc"]]
+        for proc in procs:
             proc.terminate()
             try:
                 proc.wait(timeout=3)
