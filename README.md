@@ -172,6 +172,30 @@ data/<session>/shot-N.png        # 仅在调用 screenshot 时产生
 
 ---
 
+## 可复现验收（不是嘴上说能跑）
+
+`verify_all.py` 会自起一个带 JS 延迟渲染的本地目标站、主服务、真实 Chrome，
+再用 Playwright 驱动**用户侧网页**做 27 项断言，含真实的 iframe 点击/输入回传：
+
+```bash
+pip install requests websocket-client playwright
+python3 verify_all.py          # 端口随机，不依赖外部服务
+# 期望输出：================ 27/27 PASS ================
+```
+
+覆盖：全 API、存档完整 HTML 带 `ref`、增量 diff 不重传整页、SSE（Python 客户端也能逐条收）、
+本地模拟 iframe 禁脚本、用户点击/输入回传成指令、服务器 rev 增长后重建模拟、
+结构树/变更流、发布页移动端渲染、CLI 版。已连续多轮 27/27 通过。
+
+验收过程修掉的真实缺陷：完整 HTML 需在打完 `data-ib-ref` 后再取；会话目录被清理后写盘要自动重建；
+SSE 需显式 chunked 否则 Python 客户端会缓冲到连接关闭；CDP 消息泵需短超时轮询并按 id 缓存响应，
+否则导航期间事件洪流会让指令空等；SIGTERM 要正常收尾以免泄漏 Chrome 子进程。
+
+## 发布页
+
+`docs/index.html` 是自包含的中文落地页，可直接用 GitHub Pages（`docs/` 目录）发布；
+本地运行时也会挂在 `/publish`。内容含架构图、API 示例、免费部署优先级与安全边界。
+
 ## 部署选型（永久免费 / 仅邮箱或手机号 / 不绑卡）
 
 本服务要跑一个真实 Chrome，**内存是第一约束**，静态托管和纯 Serverless 都不够。

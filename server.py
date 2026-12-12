@@ -22,6 +22,7 @@ import copy
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,34 @@ class CDP:
         self.ws = websocket.create_connection(ws_url, timeout=timeout)
         self.seq = 0
         self.lock = threading.RLock()
+        self.responses = {}   # id -> 响应；任何 call 读到的响应都先存这里，避免错配丢弃
+        self.events = []
+
+    def _pump(self, want_id, deadline):
+        """短超时读一条：CDP 会在指令回包之间夹带大量 Page/Network 事件，
+        一次性长 recv 容易在事件间隙里空等，故用 0.2s 粒度轮询。"""
+        while time.time() < deadline:
+            if want_id in self.responses:
+                return self.responses.pop(want_id)
+            left = deadline - time.time()
+            self.ws.settimeout(min(0.2, max(0.05, left)))
+            try:
+                raw = self.ws.recv()
+            except Exception as e:
+                name = type(e).__name__
+                if "Timeout" in name or "timeout" in str(e).lower():
+                    continue
+                raise
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            if "id" in msg:
+                self.responses[msg["id"]] = msg
+            elif "method" in msg:
+                self.events.append(msg)
+                if len(self.events) > 200:
+                    self.events.pop(0)
+        return None
 
     def call(self, method, params=None, timeout=25):
         with self.lock:
@@ -52,23 +81,26 @@ class CDP:
             mid = self.seq
             self.ws.send(json.dumps({"id": mid, "method": method,
                                      "params": params or {}}, ensure_ascii=False))
-            deadline = time.time() + timeout
-            while time.time() < deadline:
-                raw = self.ws.recv()
-                if not raw:
-                    continue
-                msg = json.loads(raw)
-                if msg.get("id") == mid:
-                    if "error" in msg:
-                        raise RuntimeError("CDP %s: %s" % (method, msg["error"]))
-                    return msg.get("result", {})
-            raise TimeoutError("CDP %s 超时" % method)
+            msg = self._pump(mid, time.time() + timeout)
+            if msg is None:
+                raise TimeoutError("CDP %s 超时" % method)
+            if "error" in msg:
+                raise RuntimeError("CDP %s: %s" % (method, msg["error"]))
+            return msg.get("result", {})
 
-    def js(self, expr, await_promise=False):
+    def send_nowait(self, method, params=None):
+        """发指令不阻塞等响应：慢站导航时 Page.navigate 的回包可能很晚，
+        后续靠轮询 location/readyState 判断结果，滞留回包进 events 无害。"""
+        with self.lock:
+            self.seq += 1
+            self.ws.send(json.dumps({"id": self.seq, "method": method,
+                                     "params": params or {}}, ensure_ascii=False))
+
+    def js(self, expr, await_promise=False, timeout=25):
         r = self.call("Runtime.evaluate", {
             "expression": expr, "returnByValue": True,
             "awaitPromise": await_promise, "userGesture": True,
-        })
+        }, timeout=timeout)
         if "exceptionDetails" in r:
             d = r["exceptionDetails"]
             raise RuntimeError("JS 异常: " + str(d.get("text", d)))
@@ -353,6 +385,8 @@ class Session:
             # 「所有内容」全量存档写文件（含完整 HTML），API 默认不重传大字段
             full = dict(st)
             full["html"] = raw.get("html") or ""
+            # 目录可能被外部清理或落在临时盘上，写盘前重新确保存在
+            os.makedirs(self.dir, exist_ok=True)
             with open(os.path.join(self.dir, "rev-%06d.json" % self.rev), "w",
                       encoding="utf-8") as f:
                 json.dump(full, f, ensure_ascii=False)
@@ -387,12 +421,19 @@ class Session:
                 settle=350):
         c = self.cdp
         if cmd in ("goto", "open", "navigate"):
-            c.call("Page.navigate", {"url": url or text})
+            target = url or text
+            c.send_nowait("Page.navigate", {"url": target})
+            cur = ""
             for _ in range(60):
-                if c.js("document.readyState") == "complete":
-                    break
-                time.sleep(0.1)
-            out = "NAVIGATED " + str(c.js("location.href"))
+                try:
+                    cur = c.js("location.href", timeout=2) or ""
+                    if cur and cur != "about:blank":
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.15)
+            # DOM 是否稳定交给 wait_stable + capture 判断
+            out = "NAVIGATED " + str(cur or target)
         elif cmd == "click":
             out = c.js(CLICK_JS.replace("__REF__", ref))
         elif cmd == "realclick":
@@ -586,6 +627,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(os.path.join(WEB, "app.js"), "application/javascript; charset=utf-8")
         if p == "/web/style.css":
             return self._file(os.path.join(WEB, "style.css"), "text/css; charset=utf-8")
+        if p in ("/publish", "/docs", "/docs/index.html"):
+            return self._file(os.path.join(ROOT, "docs", "index.html"),
+                              "text/html; charset=utf-8")
 
         if p == "/api/state":
             s = get_session((q.get("session") or ["default"])[0])
@@ -618,7 +662,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
+            # 显式 chunked：不发 Content-Length 时 urllib3/requests 会缓冲到连接关闭，
+            # 浏览器 EventSource 能流式读、Python 客户端却收不到逐条事件。
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+
+            def emit(payload):
+                b = payload.encode("utf-8")
+                self.wfile.write(("%x\r\n" % len(b)).encode() + b + b"\r\n")
+                self.wfile.flush()
+
             try:
                 with s.lock:
                     cur = s.rev
@@ -626,9 +680,7 @@ class Handler(BaseHTTPRequestHandler):
                     with s.lock:
                         for r in range(since + 1, cur + 1):
                             if r in s.diffs:
-                                self.wfile.write(("data: " + json.dumps(
-                                    s.diffs[r], ensure_ascii=False) + "\n\n").encode())
-                    self.wfile.flush()
+                                emit("data: " + json.dumps(s.diffs[r], ensure_ascii=False) + "\n\n")
                 last = cur
                 # 主动按版本号轮询：不依赖条件变量唤醒，连续变动绝不漏推
                 while True:
@@ -638,13 +690,10 @@ class Handler(BaseHTTPRequestHandler):
                                    if r in s.diffs]
                     if pending:
                         for d in pending:
-                            self.wfile.write(("data: " + json.dumps(
-                                d, ensure_ascii=False) + "\n\n").encode())
-                        self.wfile.flush()
+                            emit("data: " + json.dumps(d, ensure_ascii=False) + "\n\n")
                         last = cur
                     else:
-                        self.wfile.write(b": ping\n\n")
-                        self.wfile.flush()
+                        emit(": ping\n\n")
                     time.sleep(0.3)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
@@ -719,13 +768,21 @@ def main():
     srv.daemon_threads = True
     print("纯指令网页浏览器中转站: http://%s:%d" % (a.host, a.port), flush=True)
     print("API: /api/open  /api/command  /api/state  /api/stream  /api/archive", flush=True)
+    # 平台调度停止 / 休眠时发 SIGTERM，转成正常收尾，避免 Chrome 子进程泄漏
+    signal.signal(signal.SIGTERM,
+                  lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        srv.server_close()
         if proc:
             proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
 
 
 if __name__ == "__main__":

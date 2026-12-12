@@ -10,3 +10,4 @@ __pycache__/
 *.pyc
 *.png
 .DS_Store
+verify_server.log

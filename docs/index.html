@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>纯指令网页浏览器中转站 · AI 与用户共用一个浏览器</title>
+<meta name="description" content="真实 Chrome + 整站全量存档 + 增量 diff + 本地模拟。任何会发 HTTP、会读文本的 AI 都能用浏览器；用户也能直接点。">
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0b0e14;--card:#141a24;--line:#232c3b;--fg:#dce5f2;--dim:#8393ab;--acc:#5eead4;--acc2:#7aa7ff;--warn:#fbbf24}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","WenQuanYi Micro Hei",sans-serif}
+a{color:var(--acc);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:960px;margin:auto;padding:0 20px}
+code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"WenQuanYi Micro Hei",monospace}
+
+header{position:sticky;top:0;z-index:9;background:rgba(11,14,20,.88);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.hd{display:flex;align-items:center;gap:14px;padding:12px 20px;max-width:960px;margin:auto}
+.logo{font-weight:800;color:var(--acc);letter-spacing:.5px;font-size:17px}
+.logo small{display:block;color:var(--dim);font-weight:400;font-size:10px;letter-spacing:2px}
+nav{margin-left:auto;display:flex;gap:16px;font-size:13px;flex-wrap:wrap}
+nav a{color:var(--dim)}nav a:hover{color:var(--acc)}
+
+.hero{padding:64px 0 40px;text-align:center;background:radial-gradient(900px 380px at 50% -60px,rgba(94,234,212,.12),transparent)}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:4px 14px;font-size:12px;color:var(--dim);margin-bottom:20px}
+h1{font-size:clamp(28px,6vw,46px);line-height:1.25;margin:0 0 16px;letter-spacing:-1px}
+h1 em{font-style:normal;color:var(--acc)}
+.sub{color:var(--dim);max-width:640px;margin:0 auto 28px;font-size:15px}
+.btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.btn{padding:10px 20px;border-radius:8px;border:1px solid var(--acc);background:var(--acc);color:#0b0e14;font-weight:700;font-size:14px}
+.btn.ghost{background:transparent;color:var(--acc)}
+.meta{margin-top:22px;color:var(--dim);font-size:12px}
+
+section{padding:44px 0 8px}
+h2{font-size:22px;margin:0 0 8px;letter-spacing:-.3px}
+h2::before{content:"";display:inline-block;width:4px;height:18px;background:var(--acc);border-radius:2px;margin-right:10px;vertical-align:-3px}
+.lead{color:var(--dim);margin:0 0 22px;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
+.card h3{margin:0 0 8px;font-size:15px;color:var(--acc2)}
+.card p{margin:0;color:var(--dim);font-size:13px}
+
+.flow{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;overflow:auto}
+pre{margin:0;font-size:12px;line-height:1.9;color:#b9c9e2;white-space:pre}
+.hl{color:var(--acc)}
+.dim{color:var(--dim)}
+
+.steps{counter-reset:s;list-style:none;padding:0;margin:0}
+.steps li{counter-increment:s;position:relative;padding:0 0 20px 44px;border-left:1px dashed var(--line);margin-left:14px}
+.steps li:last-child{border-left-color:transparent}
+.steps li::before{content:counter(s);position:absolute;left:-14px;top:0;width:28px;height:28px;border-radius:50%;background:var(--card);border:1px solid var(--acc);color:var(--acc);display:grid;place-items:center;font-size:12px;font-weight:700}
+.steps b{display:block;font-size:14px;margin-bottom:3px}
+.steps span{color:var(--dim);font-size:13px}
+
+table{width:100%;border-collapse:collapse;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{color:var(--acc);font-size:12px;background:#10161f}
+tr:last-child td{border-bottom:0}
+td code{color:var(--acc2);font-size:12px}
+.ok{color:var(--acc)}.no{color:var(--warn)}
+
+.note{background:#1b1a12;border:1px solid #4a3c18;border-radius:10px;padding:16px;color:#e8d9ae;font-size:13px}
+.note b{color:var(--warn)}
+footer{border-top:1px solid var(--line);margin-top:50px;padding:26px 0 40px;color:var(--dim);font-size:12px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}.hero{padding:40px 0 28px}nav{display:none}table{font-size:12px}th,td{padding:8px}}
+</style>
+</head>
+<body>
+
+<header><div class="hd">
+  <div class="logo">IB<span style="color:var(--fg)">／中转站</span><small>INSTRUCT BROWSER</small></div>
+  <nav>
+    <a href="#why">为什么</a><a href="#how">怎么工作</a><a href="#api">API</a>
+    <a href="#deploy">部署</a><a href="#limit">边界</a>
+    <a href="https://github.com/liuyiming2024/ai-instruct-browser">GitHub ↗</a>
+  </nav>
+</div></header>
+
+<div class="hero"><div class="wrap">
+  <div class="badge">MIT · 自托管 · 纯文本接口</div>
+  <h1>让 <em>AI 和人</em> 用同一个<br>真实浏览器</h1>
+  <p class="sub">不靠截图视频流。把整站渲染后的内容存成一份结构化存档，只同步变动；AI 发一行指令，用户点一下页面，操作都在服务端那台真实 Chrome 里跑。</p>
+  <div class="btns">
+    <a class="btn" href="https://github.com/liuyiming2024/ai-instruct-browser">看源码</a>
+    <a class="btn ghost" href="#api">读 API</a>
+  </div>
+  <div class="meta mono">pip install -r requirements.txt &amp;&amp; python3 server.py → http://127.0.0.1:8765<br>
+  <span style="color:var(--acc)">27/27 端到端验收通过</span> · <span class="mono">python3 verify_all.py</span> 可自行复跑</div>
+</div></div>
+
+<div class="wrap">
+
+<section id="why">
+  <h2>它解决的老问题</h2>
+  <p class="lead">以前那种「只能拿初始 HTML」的做法，看不见 JS 渲染后的内容，点不了、填不了、没有登录态。</p>
+  <div class="grid">
+    <div class="card"><h3>看得见渲染后</h3><p>CDP 驱动真实 Chrome，SPA、延迟加载、动态列表全都进存档。不是猜 DOM，是读 DOM。</p></div>
+    <div class="card"><h3>纯文本，不烧视觉</h3><p>无障碍结构 + <span class="mono">ref=eN</span> 编号，一份快照几百 token。任何会发 HTTP 的 AI 都能接。</p></div>
+    <div class="card"><h3>整站保存，不是录像</h3><p>一版 = 一份 JSON（含完整 HTML）。比逐帧截图小得多，可回放、可离线查询、可比对。</p></div>
+  </div>
+</section>
+
+<section id="how">
+  <h2>怎么工作</h2>
+  <p class="lead">用户侧只负责「呈现 + 收集意图」，所有真实操作都回退到服务端执行。</p>
+  <div class="flow"><pre>用户网页(本地模拟) / AI ──<span class="hl">指令</span>──▶ HTTP API ──▶ CDP ──▶ <span class="hl">真实 Chrome</span> ──▶ 目标网页
+        ▲                                                          │
+        └───── <span class="hl">整站全量存档(rev)</span> + <span class="hl">增量 diff</span>(SSE / 轮询) ◀────────┘
+
+<span class="dim">① capture()  注入 JS 采集渲染后整页内容 → data/&lt;会话&gt;/rev-XXXXXX.json
+② diff_states()  按稳定 key 对齐 → 只输出 add / remove / change
+③ /api/stream  SSE 推变动；/api/state?since=N  AI 轮询取增量
+④ /api/command 指令在 Chrome 执行 → 采集新 rev → 响应里直接带本次 diff</span></pre></div>
+
+  <ol class="steps" style="margin-top:24px">
+    <li><b>存一版整站</b><span>完整 outerHTML、DOM 节点表、文本、表单值、链接、图片、meta、滚动位置，落盘为 rev 存档。</span></li>
+    <li><b>本地还原</b><span>用户网页把这份 HTML 塞进禁脚本的 sandbox iframe。快照里的 JS 不重跑，不二次发请求、不误触发原站脚本。</span></li>
+    <li><b>在这边操作</b><span>采集时给可交互元素打了 <span class="mono">data-ib-ref</span>，点击/输入被父页面捕获，转成 <span class="mono">click e1</span> / <span class="mono">type e2 …</span>。</span></li>
+    <li><b>回退到服务器真跑</b><span>指令通过 API 送到真实 Chrome 执行，产生新 rev，只把 diff 推回来。</span></li>
+    <li><b>重建模拟</b><span>按新 rev 重新拉存档还原，页面看起来「动了一下」，但全程没有视频流。</span></li>
+  </ol>
+</section>
+
+<section id="api">
+  <h2>给 AI 的接口</h2>
+  <p class="lead">最小循环：<span class="mono">snapshot → 读 refs → 发指令 → 读返回的 diff</span>。不需要视觉模型、不需要插件。</p>
+  <table>
+    <tr><th>方法</th><th>路径</th><th>作用</th></tr>
+    <tr><td>POST</td><td><code>/api/open</code></td><td><span class="mono">{"url":"…"}</span> 转接网页</td></tr>
+    <tr><td>POST</td><td><code>/api/command</code></td><td>下发指令（结构化或 <span class="mono">{"line":"click e1"}</span>）</td></tr>
+    <tr><td>GET</td><td><code>/api/state?since=N</code></td><td>全量存档；带 since 只返回增量 diff</td></tr>
+    <tr><td>GET</td><td><code>/api/stream?since=N</code></td><td>SSE 实时变更流</td></tr>
+    <tr><td>GET</td><td><code>/api/archive?rev=N</code></td><td>任一版本完整存档 JSON（含 HTML）</td></tr>
+    <tr><td>GET</td><td><code>/api/health</code></td><td>会话列表</td></tr>
+  </table>
+  <div class="flow" style="margin-top:14px"><pre><span class="dim"># AI 只需吐一行文本</span>
+curl -X POST localhost:8765/api/command -H 'Content-Type: application/json' \
+  -d '{"line":"click e1"}'
+
+<span class="hl">→ {"ok":true,"out":"CLICKED BUTTON …","rev":3,
+    "diff":{"summary":"3 处变动","changes":[...]},"state":{...}}</span>
+
+<span class="dim"># 指令集</span>
+goto &lt;url&gt; | snapshot | click &lt;ref&gt; | realclick &lt;ref&gt; | type &lt;ref&gt; &lt;text&gt;
+press &lt;ref&gt; &lt;key&gt; | eval &lt;js&gt; | text | wait &lt;ms&gt; | waitfor &lt;css&gt;
+scroll &lt;px&gt; | back | forward | cookies | screenshot <span class="dim">（按需，非主链路）</span></pre></div>
+</section>
+
+<section id="deploy">
+  <h2>部署：永久免费 · 不绑卡</h2>
+  <p class="lead">要跑一个真实 Chrome，内存是第一约束；静态托管和纯 Serverless 都不够。</p>
+  <table>
+    <tr><th>优先</th><th>平台</th><th>注册 / 关键限制</th></tr>
+    <tr><td>1</td><td>Hugging Face Spaces <span class="mono">(Docker/CPU Basic)</span></td><td>邮箱 · 2 vCPU/16GB · <span class="no">48h 无访问休眠、磁盘不持久</span></td></tr>
+    <tr><td>2</td><td>Render Free</td><td>邮箱 · 512MB/0.1 CPU · <span class="no">15 分钟休眠，跑 Chrome 偏紧</span></td></tr>
+    <tr><td>3</td><td>三丰云免费云服</td><td>手机号+实名 · <span class="no">每 5 天手动续期</span></td></tr>
+    <tr><td>4</td><td>Serv00</td><td>邮箱审核 · <span class="no">512MB、90 天保号、TOS 禁代理/VPN</span></td></tr>
+  </table>
+  <p class="lead" style="margin-top:14px">Supabase 只适合放存档元数据、鉴权与 Realtime 广播，跑不了 Chrome 进程；Cloudflare Workers Browser Rendering 免费档每天仅 10 分钟浏览器时长，只够验证链路。 [citation:3]</p>
+</section>
+
+<section id="limit">
+  <h2>边界，先说清</h2>
+  <div class="note">
+    <b>安全：</b>默认只监听 <span class="mono">127.0.0.1</span>。任何能访问 API 的人等于拿到这台 Chrome 的完整控制权（读页面、执行 JS、读 Cookie），请勿直接暴露公网，也别在带敏感登录态的 Profile 上接入不可信调用方。<br><br>
+    <b>风控：</b>验证码、登录墙、反自动化策略照常生效。本工具不绕过任何风控，只是把浏览器能力以文本指令暴露出来。<br><br>
+    <b>网络：</b>体感改善来自只回传结构化内容与增量、用户侧只连一个端点、不反复拉整页资源，<b>不是网络层穿透</b>。目标站能否打开取决于服务端所在网络；请只访问你有权访问的合规站点，并遵守当地法规与目标站 TOS。免费主机普遍禁止把服务当代理/VPN/隧道使用。
+  </div>
+</section>
+
+<footer>
+  纯指令网页浏览器中转站 · MIT · 自托管 · 无遥测<br>
+  源码与实测说明见 <a href="https://github.com/liuyiming2024/ai-instruct-browser">GitHub 仓库 README</a>
+</footer>
+
+</div>
+</body>
+</html>

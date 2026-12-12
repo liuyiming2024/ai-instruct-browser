@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""整仓端到端验收：不信任文档，只信任实际跑出来的结果。
+
+用法: python3 verify_all.py
+依赖: pip install requests websocket-client playwright（另需本机 Chrome/Chromium）
+会自起一个本地目标站 + 主服务 + 真实 Chrome，用 Playwright 驱动用户侧网页，
+逐项验证 27 个断言，最后打印 PASS/FAIL 汇总。端口随机，不依赖外部服务。
+"""
+import atexit, json, os, random, re, subprocess, sys, time, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import requests
+from playwright.sync_api import sync_playwright
+
+APP = os.path.dirname(os.path.abspath(__file__))
+LOG = os.path.join(APP, 'verify_server.log')
+_P = random.randint(21000, 29000)
+TARGET_PORT, IB_PORT, CHROME_PORT = _P, _P + 1, _P + 2
+B = 'http://127.0.0.1:%d' % IB_PORT
+RESULTS = []
+
+def check(name, cond, detail=''):
+    RESULTS.append((name, bool(cond), str(detail)[:200]))
+    print(('PASS  ' if cond else 'FAIL  ') + name + ('  | ' + str(detail)[:200] if detail else ''), flush=True)
+
+# ---------- 1. 一个「别的网页」：HTTP 站 + JS 动态渲染 ----------
+TARGET_HTML = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>合规示例站 · Verify</title></head><body>
+<h1>合规示例站</h1><p>列表由 JS 延迟渲染，初始 HTML 里没有。</p>
+<div id="list"></div><button id="add">加一行</button>
+<input id="q" placeholder="搜索词"><p id="echo">回显：（空）</p>
+<script>
+setTimeout(()=>{const u=document.createElement('ul');
+ for(let i=1;i<=3;i++){const l=document.createElement('li');l.textContent='JS 行 '+i;u.appendChild(l)}
+ document.getElementById('list').appendChild(u)},300);
+let n=0;
+document.getElementById('add').onclick=()=>{n++;const l=document.createElement('li');
+ l.textContent='服务端口令新增 '+n;document.querySelector('#list ul').appendChild(l)};
+document.getElementById('q').addEventListener('input',e=>{
+ document.getElementById('echo').textContent='回显：'+e.target.value});
+</script></body></html>'''.encode('utf-8')
+
+class Target(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Length',str(len(TARGET_HTML)))
+        self.end_headers(); self.wfile.write(TARGET_HTML)
+
+tsrv = ThreadingHTTPServer(('127.0.0.1', TARGET_PORT), Target)
+threading.Thread(target=tsrv.serve_forever, daemon=True).start()
+
+# ---------- 2. 起主服务 ----------
+for d in ('data', '.chrome-profile-%d' % CHROME_PORT):
+    p = os.path.join(APP, d)
+    subprocess.run(['rm','-rf',p])
+log = open(LOG,'w')
+srv = subprocess.Popen([sys.executable, os.path.join(APP,'server.py'),
+                        '--port',str(IB_PORT),'--chrome-port',str(CHROME_PORT)],
+                       cwd=APP, stdout=log, stderr=subprocess.STDOUT)
+atexit.register(lambda: (tsrv.shutdown(), srv.terminate(), (srv.wait(timeout=5) if srv.poll() is None else None)))
+for _ in range(60):
+    try: requests.get(B+'/api/health',timeout=1); break
+    except Exception: time.sleep(.3)
+else:
+    print('SERVER DID NOT START'); sys.exit(1)
+check('服务启动 /api/health', requests.get(B+'/api/health').json()['ok'])
+
+# ---------- 3. 全 API ----------
+r = requests.post(B+'/api/open', json={'url':'http://127.0.0.1:%d/'%TARGET_PORT}, timeout=60).json()
+print('OPEN RAW =', json.dumps(r, ensure_ascii=False)[:500], flush=True)
+check('POST /api/open 转接别的网页', r.get('ok') and (r.get('state') or {}).get('url','').startswith('http://127.0.0.1:%d'%TARGET_PORT), 'rev=%s'%r.get('rev'))
+check('存档拿到渲染后 refs', set((r.get('state') or {}).get('refs') or {}) >= {'e1','e2'}, list(((r.get('state') or {}).get('refs') or {})))
+
+f = requests.get(B+'/api/state?full=1', timeout=20).json()
+check('GET /api/state?full=1 全量节点', f['ok'] and len(f['state']['nodes']) >= 9,
+      'nodes=%d'%len(f['state']['nodes']))
+check('JS 延迟渲染内容进首屏存档', 'JS 行 1' in (f['state'].get('text') or ''))
+
+a = requests.get(B+'/api/archive', timeout=20).json()
+refs = re.findall(r'data-ib-ref="(e\d+)"', a.get('html') or '')
+check('GET /api/archive 完整 HTML + ref 标记', bool(a.get('html')) and set(refs) >= {'e1','e2'},
+      'html_len=%d refs=%s'%(len(a.get('html') or ''), refs))
+
+c = requests.post(B+'/api/command', json={'line':'click e1'}, timeout=30).json()
+check('POST /api/command 纯文本指令', c['ok'] and c['out'].startswith('CLICKED'), c['out'])
+check('指令响应直接带增量 diff', c['diff']['op']=='diff' and len(c['diff']['changes'])>0,
+      c['diff']['summary'])
+check('diff 不重传整页', all('html' not in x for x in c['diff']['changes']))
+
+t = requests.post(B+'/api/command',
+                  json={'cmd':'type','ref':'e2','text':'来自指令的文本'}, timeout=30).json()
+check('结构化指令 type', t['out'].startswith('TYPED'))
+e = requests.post(B+'/api/command',
+                  json={'line':'eval document.getElementById("echo").innerText'}, timeout=30).json()
+check('eval 读回真实 Chrome 状态', '来自指令的文本' in e['out'], e['out'])
+
+s = requests.get(B+'/api/state?since=1', timeout=20).json()
+check('GET /api/state?since=N 只回增量', s['mode']=='diff' and s['diff_count']>=2,
+      'revs=%s'%[d['rev'] for d in s['diffs']])
+
+# SSE
+sse = []; ready = threading.Event()
+def listen():
+    try:
+        with requests.get(B+'/api/stream?since='+str(s['diffs'][-1]['rev']), stream=True, timeout=8) as rr:
+            ready.set()
+            for line in rr.iter_lines(decode_unicode=True):
+                if line and line.startswith('data: '): sse.append(json.loads(line[6:]))
+    except Exception:
+        pass  # 连接关闭时流式客户端的正常收尾
+th = threading.Thread(target=listen, daemon=True); th.start()
+ready.wait(timeout=6); time.sleep(.3)
+requests.post(B+'/api/command', json={'line':'click e1'}, timeout=30)
+th.join(timeout=5)
+check('GET /api/stream SSE 推变动', len(sse)>=1, [d['summary'] for d in sse])
+
+check('GET /publish 发布页', requests.get(B+'/publish',timeout=10).status_code==200
+      and '纯指令' in requests.get(B+'/publish',timeout=10).text)
+
+# ---------- 4. 真浏览器驱动「用户侧网页」 ----------
+base_rev = requests.get(B+'/api/state',timeout=10).json()['rev']
+with sync_playwright() as p:
+    br = p.chromium.launch(executable_path='/usr/bin/google-chrome',
+                           args=['--no-sandbox','--disable-dev-shm-usage'], headless=True)
+    pg = br.new_page(viewport={'width':1280,'height':900})
+    errs = []
+    pg.on('pageerror', lambda ex: errs.append(str(ex)))
+    pg.goto(B+'/', wait_until='networkidle', timeout=30000)
+    check('用户侧网页打开无 JS 异常', len(errs)==0, errs[:2])
+    check('本地模拟视图默认展示', pg.locator('#mirrorWrap').is_visible())
+    pg.wait_for_function("() => document.querySelector('#mirror')?.srcdoc?.length > 200", timeout=15000)
+    srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")
+    check('iframe srcdoc 还原整站存档', '合规示例站' in srcdoc and 'data-ib-ref' in srcdoc,
+          'len=%d'%len(srcdoc))
+    check('本地模拟禁止快照脚本重跑',
+          'allow-scripts' not in (pg.locator('#mirror').get_attribute('sandbox') or ''),
+          pg.locator('#mirror').get_attribute('sandbox'))
+    fr = pg.frame_locator('#mirror')
+    check('模拟页里能看到 JS 渲染内容', fr.locator('li', has_text='JS 行 1').count()>=1)
+
+    # 用户在「本地模拟」里点按钮 -> 回传服务器 -> 真实 Chrome 执行 -> 重建模拟
+    fr.locator('button#add').click()
+    pg.wait_for_function("(r) => Number(document.querySelector('#status').textContent.match(/rev (\\d+)/)?.[1]) > r",
+                         arg=base_rev, timeout=20000)
+    pg.wait_for_timeout(1200)
+    new_srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")
+    check('用户点击回传服务器并重建模拟', '服务端口令新增' in new_srcdoc,
+          '新增行已出现在新存档' if '服务端口令新增' in new_srcdoc else new_srcdoc[:120])
+    st = requests.get(B+'/api/state',timeout=10).json()
+    check('服务器 rev 因用户操作增长', st['rev'] > base_rev, '%d -> %d'%(base_rev, st['rev']))
+
+    # 用户在模拟页输入框里打字 -> type 指令回传
+    fr.locator('input#q').fill('本地模拟输入')
+    pg.wait_for_timeout(1600)
+    ev = requests.post(B+'/api/command',
+        json={'line':'eval document.getElementById("echo").innerText'}, timeout=30).json()
+    check('模拟页输入回传成 type 指令', '本地模拟输入' in ev['out'], ev['out'])
+
+    # 视图切换 + 变更流
+    pg.locator('.tab[data-view="tree"]').click()
+    check('结构树视图可切换', pg.locator('#tree').is_visible() and pg.locator('.node').count()>5,
+          'nodes=%d'%pg.locator('.node').count())
+    check('变更流有记录', pg.locator('.diff').count()>=1, 'diffs=%d'%pg.locator('.diff').count())
+
+    # 发布页
+    pp = br.new_page(viewport={'width':390,'height':844})
+    perr = []
+    pp.on('pageerror', lambda ex: perr.append(str(ex)))
+    pp.goto(B+'/publish', wait_until='networkidle', timeout=20000)
+    check('发布页移动端可渲染', pp.locator('h1').is_visible() and len(perr)==0,
+          pp.title())
+    check('发布页含 API/部署/边界', all(pp.locator('#'+x).count() for x in ('api','deploy','limit')))
+    br.close()
+
+# ---------- 5. CLI 版 ----------
+p = subprocess.run([sys.executable, os.path.join(APP,'instruct_browser.py'),
+                    '--port', str(CHROME_PORT), '--batch',
+                    'goto http://127.0.0.1:%d/;wait 600;snapshot' % TARGET_PORT],
+                   capture_output=True, text=True, timeout=90)
+check('CLI 版纯指令可用', 'NAVIGATED' in p.stdout and 'ref=e1' in p.stdout,
+      (p.stdout+p.stderr)[-160:].replace('\n',' | '))
+
+# ---------- 汇总 ----------
+ok = sum(1 for _,c,_ in RESULTS if c)
+print('\n================ %d/%d PASS ================' % (ok, len(RESULTS)))
+for n,c,d in RESULTS:
+    if not c: print('  FAILED:', n, '|', d)
+tsrv.shutdown()
+srv.terminate()
+try: srv.wait(timeout=3)
+except Exception: srv.kill()
+sys.exit(0 if ok == len(RESULTS) else 1)
