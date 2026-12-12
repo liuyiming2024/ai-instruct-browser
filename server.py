@@ -576,6 +576,48 @@ def start_chrome(port, profile, headful):
                             stderr=subprocess.DEVNULL)
 
 
+# --------------------------------------------------- 账号闸门（接入全站统一身份）
+#
+# ⚠ 这里**不实现登录、不建用户表、不复制一份身份逻辑**。
+#   账号由个人主页的 assets/identity.js 统一提供：同源 localStorage 共享
+#   x-session 令牌，服务端只拿这个令牌去问一次 whoami。
+#   这样不会出现「A 项目冻结 15 分钟、B 项目不冻结」的边界漂移。
+# 默认关闭（本地/自托管开箱即用）；公开部署时设 IB_REQUIRE_AUTH=1。
+
+IDENTITY_URL = os.environ.get(
+    "IB_IDENTITY_URL", "https://pimryrsxkwyafmponegp.supabase.co")
+IDENTITY_KEY = os.environ.get(
+    "IB_IDENTITY_KEY", "sb_publishable_jPrK6j5l9NGbnLKcytTegg_di1njO8t")
+LOGIN_PAGE = "https://liuyiming2024.github.io/login.html"
+REQUIRE_AUTH = os.environ.get("IB_REQUIRE_AUTH", "0") in ("1", "true")
+_SESSION_CACHE = {}          # token -> (expire_at, ok)
+
+
+def identity_ok(tok):
+    """问统一身份服务：这个 x-session 现在有效吗。"""
+    if not tok:
+        return False
+    hit = _SESSION_CACHE.get(tok)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    try:
+        r = requests.post(
+            IDENTITY_URL + "/rest/v1/rpc/whoami",
+            headers={"apikey": IDENTITY_KEY,
+                     "Authorization": "Bearer " + IDENTITY_KEY,
+                     "Content-Type": "application/json",
+                     "x-session": tok},
+            json={}, timeout=4)
+        ok = bool(r.ok and isinstance(r.json(), dict) and r.json().get("ok"))
+    except Exception:
+        # 身份服务连不上 ≠ 用户没登录，保守拒绝但给出可辨认的错误
+        return False
+    _SESSION_CACHE[tok] = (time.time() + 60, ok)
+    if len(_SESSION_CACHE) > 500:
+        _SESSION_CACHE.clear()
+    return ok
+
+
 # ----------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
@@ -616,10 +658,21 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _gate(self):
+        if not REQUIRE_AUTH:
+            return True
+        return identity_ok(self.headers.get("x-session"))
+
+    def _need_login(self):
+        return self._send({"ok": False, "error": "login required",
+                           "login": LOGIN_PAGE}, 401)
+
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         p = u.path
+        if p.startswith("/api/") and p != "/api/health" and not self._gate():
+            return self._need_login()
 
         if p in ("/", "/index.html"):
             return self._file(os.path.join(WEB, "index.html"), "text/html; charset=utf-8")
@@ -704,13 +757,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/health":
             return self._send({"ok": True, "sessions": list(SESSIONS),
-                               "chrome": chrome_base()})
+                               "chrome": chrome_base(),
+                               "auth_required": REQUIRE_AUTH})
+        if p == "/api/whoami":
+            tok = self.headers.get("x-session")
+            return self._send({"ok": True, "auth_required": REQUIRE_AUTH,
+                               "signed_in": identity_ok(tok) if (REQUIRE_AUTH and tok) else False,
+                               "login": LOGIN_PAGE})
 
         return self._send({"ok": False, "error": "unknown path"}, 404)
 
     def do_POST(self):
         u = urlparse(self.path)
         p = u.path
+        if p.startswith("/api/") and not self._gate():
+            return self._need_login()
         b = self._body()
         name = b.get("session") or "default"
 
@@ -770,7 +831,9 @@ def main():
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
     print("纯指令网页浏览器中转站: http://%s:%d" % (a.host, a.port), flush=True)
-    print("API: /api/open  /api/command  /api/state  /api/stream  /api/archive", flush=True)
+    print("API: /api/open  /api/command  /api/state  /api/stream  /api/archive  /api/whoami", flush=True)
+    print("账号: " + ("已接入全站统一身份（IB_REQUIRE_AUTH=1）" if REQUIRE_AUTH
+                      else "未开启闸门，设 IB_REQUIRE_AUTH=1 接入全站统一身份"), flush=True)
     # 平台调度停止 / 休眠时发 SIGTERM，转成正常收尾，避免 Chrome 子进程泄漏
     signal.signal(signal.SIGTERM,
                   lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())

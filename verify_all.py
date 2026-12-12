@@ -120,7 +120,12 @@ th.join(timeout=5)
 check('GET /api/stream SSE 推变动', len(sse)>=1, [d['summary'] for d in sse])
 
 check('GET /publish 发布页', requests.get(B+'/publish',timeout=10).status_code==200
-      and '授权给 AI' in requests.get(B+'/publish',timeout=10).text)
+      and '共用一个浏览器' in requests.get(B+'/publish',timeout=10).text)
+w = requests.get(B+'/api/whoami',timeout=10).json()
+check('账号接入状态端点 /api/whoami', w['ok'] and w['auth_required'] is False
+      and 'login.html' in w['login'], str(w)[:120])
+check('health 标注闸门状态',
+      requests.get(B+'/api/health',timeout=10).json().get('auth_required') is False)
 
 # ---------- 4. 真浏览器驱动「用户侧网页」 ----------
 base_rev = requests.get(B+'/api/state',timeout=10).json()['rev']
@@ -179,11 +184,18 @@ with sync_playwright() as p:
           and 'curl' not in pp.content() and 'pip install' not in pp.content()
           and 'API' not in pp.locator('body').inner_text()
           and pp.locator('a[href="manual.html"]').count() >= 1)
+    check('发布页内联全站统一身份账号区',
+          pp.locator('#acctHost').count() == 1
+          and 'assets/identity.js' in pp.content()
+          and '共用一个浏览器' in pp.locator('h1').inner_text())
     # 使用手册是子页，不放首页开头
     m = requests.get(B+'/manual',timeout=10)
     check('使用手册子页可访问且含 API 使用方法',
           m.status_code==200 and 'API 使用方法' in m.text and 'curl' in m.text,
           'status=%s len=%s'%(m.status_code,len(m.text)))
+    check('使用手册含账号系统章节',
+          'id="account"' in m.text and 'IB_REQUIRE_AUTH' in m.text
+          and 'x-session' in m.text)
     br.close()
 
 # ---------- 5. CLI 版 ----------

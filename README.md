@@ -51,6 +51,22 @@
 
 ---
 
+## 账号系统（接入全站统一身份）
+
+**不自建账号体系**：账号、注册审核、失败冻结、权限与退出，全部复用个人主页那套统一身份服务 `assets/identity.js`（`SiteIdentity`）。共览发布页在 `liuyiming2024.github.io/ai-instruct-browser/`，与主站同源，localStorage 里的 `x-session` 令牌自动共享；发布页顶栏由 `SiteIdentity.mount()` 渲染账号区，未登录跳全站唯一的 `login.html` 并回跳本页。
+
+服务端可选开启闸门，不落用户表、不复制身份逻辑：
+
+```bash
+IB_REQUIRE_AUTH=1 python3 server.py
+# 可选覆盖，默认与 identity.js 一致
+IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
+```
+
+开启后 `/api/*`（除 `/api/health`）都要求 `x-session` 头，服务端拿它问一次 `whoami` RPC，通过才放行（缓存 60s）；未登录返回 401 并给出 `login` 地址。AI/脚本调用时把主站登录得到的令牌放在 `x-session`，不要放进 `Authorization`（那是网关 key）。`GET /api/whoami` 可查接入状态。
+
+边界：发布页与主站同源能直接显示账号；浏览器服务部署在别的域名时，由调用方自持令牌交给 API。闸门只校验身份，细粒度权限仍归各项目服务端的 `acl_require`。
+
 ## 快速开始
 
 ```bash
@@ -90,7 +106,8 @@ curl -X POST localhost:8765/api/open -H 'Content-Type: application/json' \
 | GET | `/api/state?since=0&full=1` | 全量存档；`since=N` 时只返回 N 之后的 diff |
 | GET | `/api/stream?since=N` | SSE 实时变更流 |
 | GET | `/api/archive?rev=N` | 取任一版本的完整存档 JSON（含 HTML） |
-| GET | `/api/health` | 会话列表 |
+| GET | `/api/whoami` | 当前账号接入状态（见「账号系统」） |
+| GET | `/api/health` | 会话列表与闸门状态 |
 
 `/api/command` 两种写法等价：
 
@@ -175,17 +192,17 @@ data/<session>/shot-N.png        # 仅在调用 screenshot 时产生
 ## 可复现验收（不是嘴上说能跑）
 
 `verify_all.py` 会自起一个带 JS 延迟渲染的本地目标站、主服务、真实 Chrome，
-再用 Playwright 驱动**用户侧网页**做 27 项断言，含真实的 iframe 点击/输入回传：
+再用 Playwright 驱动**用户侧网页**逐项断言（数量以 `verify_all.py` 为准），含真实的 iframe 点击/输入回传：
 
 ```bash
 pip install requests websocket-client playwright
 python3 verify_all.py          # 端口随机，不依赖外部服务
-# 期望输出：================ 27/27 PASS ================
+# 期望输出：================ N/N PASS ================
 ```
 
 覆盖：全 API、存档完整 HTML 带 `ref`、增量 diff 不重传整页、SSE（Python 客户端也能逐条收）、
 本地模拟 iframe 禁脚本、用户点击/输入回传成指令、服务器 rev 增长后重建模拟、
-结构树/变更流、发布页移动端渲染、CLI 版。已连续多轮 27/27 通过。
+结构树/变更流、发布页移动端渲染、账号接入、使用手册、CLI 版。本地曾连续多轮全通过。
 
 验收过程修掉的真实缺陷：完整 HTML 需在打完 `data-ib-ref` 后再取；会话目录被清理后写盘要自动重建；
 SSE 需显式 chunked 否则 Python 客户端会缓冲到连接关闭；CDP 消息泵需短超时轮询并按 id 缓存响应，

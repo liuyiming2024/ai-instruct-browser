@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   e2e:
-    name: 端到端验收（27 项）
+    name: 端到端验收
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

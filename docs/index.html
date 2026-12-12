@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>共览 · 人和 AI 共用的线上浏览器</title>
-<meta name="description" content="一个浏览器，人和 AI 一起用。把浏览器能力授权给 AI，不必交出账号密码，不必反复截图；你随时接手。">
+<meta name="description" content="让人和 AI 共用一个浏览器。同一个线上浏览器环境，人和 AI 一起用；不必交出账号密码，不必反复截图，你随时接手。">
 <style>
 *{box-sizing:border-box}
 :root{--ink:#152031;--muted:#5c687a;--line:#e5eaf1;--brand:#1f4d8f;--soft:#f6f8fb;--white:#fff}
@@ -26,6 +26,18 @@ nav a:hover{color:var(--brand)}
 .btn:hover{background:#163d73;color:#fff}
 .btn.line{background:transparent;color:var(--brand);border:1px solid var(--brand)}
 .btn.line:hover{background:#f2f6fc;color:var(--brand)}
+/* 统一身份账号区：与主站同一份 assets/identity.js 渲染 */
+.acct-host{display:flex;align-items:center;margin-left:auto;font-size:14px}
+.acct-box{display:flex;align-items:center;gap:10px}
+.acct-av{width:30px;height:30px;border-radius:50%;display:inline-grid;place-items:center;color:#fff;font-size:13px;font-weight:600}
+.acct-name{font-weight:500}
+.acct-role{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:1px 7px}
+.acct-pending{color:#8a6d20;border-color:#e8dcbd}
+.acct-btn{background:none;border:0;font:inherit;color:var(--brand);cursor:pointer;padding:6px 4px}
+.acct-btn:hover{text-decoration:underline}
+.acct-out{color:var(--muted)}
+.acct-off{color:var(--muted);cursor:default}
+.hd .cta{margin-left:18px}
 
 /* 首屏 */
 .hero{padding:96px 0 88px;border-bottom:1px solid var(--line)}
@@ -81,12 +93,13 @@ footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
 <header><div class="hd">
   <div class="brand">共览<span>ONE BROWSER, SHARED</span></div>
   <nav><a href="#capabilities">产品能力</a><a href="#start">使用方式</a><a href="#trust">授权与安全</a><a href="manual.html">使用手册</a></nav>
+  <div id="acctHost" class="acct-host"></div>
   <a class="cta btn" href="#start">开始使用</a>
 </div></header>
 
 <div class="hero"><div class="wrap">
   <p class="eyebrow">线上浏览器环境</p>
-  <h1>把浏览器，<b>授权给 AI</b></h1>
+  <h1>让人和 AI<br><b>共用一个浏览器</b></h1>
   <p class="desc">一个浏览器，人和 AI 一起用。你看到的页面，AI 也能看见；你亲自操作，或让它代你完成，都在同一个真实的浏览器里发生。</p>
   <div class="actions">
     <a class="btn" href="#start">开始使用</a>
@@ -124,6 +137,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
     <p class="sec-desc" style="margin-bottom:0">把浏览器交给 AI，不等于把账号交出去。环境、记录与接入，都由你掌握。</p>
   </div>
   <ul>
+    <li>用你已有的账号登录<span>全站统一账号，一处登录各服务通用，无需为共览再注册一个。</span></li>
     <li>浏览器运行在你自己的环境<span>内容留存在本地，不需要交给第三方服务托管。</span></li>
     <li>授权的是能力，不是身份<span>AI 获得的是操作浏览器的通道，而非你的账号与密码。</span></li>
     <li>每一步都有记录<span>页面变化按版本留存，可查看、可比对、可回看。</span></li>
@@ -142,5 +156,15 @@ footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
   <span>开源项目　·　<a href="manual.html">使用手册</a>　·　<a href="https://github.com/liuyiming2024/ai-instruct-browser">GitHub</a></span>
 </div></footer>
 
+<!-- 账号系统不另起炉灶：与主站共用同一份统一身份服务（同源，令牌自动共享）。
+     未登录时由 identity.js 跳到全站唯一的登录页，登录完回到当前页。 -->
+<script src="/assets/identity.js"></script>
+<script>
+(function () {
+  var SI = window.SiteIdentity, host = document.getElementById('acctHost');
+  if (!SI || !host) return;                 // 本地单独运行时脚本不存在，安静降级
+  SI.ready.then(function () { SI.mount(host, {}); });
+})();
+</script>
 </body>
 </html>
