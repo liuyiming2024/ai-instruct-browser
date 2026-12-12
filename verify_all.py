@@ -7,13 +7,16 @@
 会自起一个本地目标站 + 主服务 + 真实 Chrome，用 Playwright 驱动用户侧网页，
 逐项验证 27 个断言，最后打印 PASS/FAIL 汇总。端口随机，不依赖外部服务。
 """
-import atexit, json, os, random, re, subprocess, sys, time, threading
+import atexit, json, os, random, re, shutil, subprocess, sys, time, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 from playwright.sync_api import sync_playwright
 
 APP = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(APP, 'verify_server.log')
+CHROME = next((shutil.which(n) for n in (
+    'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'chrome'
+) if shutil.which(n)), '/usr/bin/google-chrome')
 _P = random.randint(21000, 29000)
 TARGET_PORT, IB_PORT, CHROME_PORT = _P, _P + 1, _P + 2
 B = 'http://127.0.0.1:%d' % IB_PORT
@@ -122,7 +125,7 @@ check('GET /publish 发布页', requests.get(B+'/publish',timeout=10).status_cod
 # ---------- 4. 真浏览器驱动「用户侧网页」 ----------
 base_rev = requests.get(B+'/api/state',timeout=10).json()['rev']
 with sync_playwright() as p:
-    br = p.chromium.launch(executable_path='/usr/bin/google-chrome',
+    br = p.chromium.launch(executable_path=CHROME,
                            args=['--no-sandbox','--disable-dev-shm-usage'], headless=True)
     pg = br.new_page(viewport={'width':1280,'height':900})
     errs = []
