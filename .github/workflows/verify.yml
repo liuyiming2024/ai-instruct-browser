@@ -1,12 +1,24 @@
-name: verify
+name: verify-and-deploy
 
+# 每次提交自动验收；验收成功才允许部署。
+# GitHub Pages 部署是原子的：部署失败会保留上一版已发布内容，不会把站点弄坏。
 on:
   push:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
 jobs:
   e2e:
+    name: 端到端验收（27 项）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -16,5 +28,24 @@ jobs:
           python-version: '3.12'
       - name: 安装依赖
         run: pip install -r requirements.txt playwright
-      - name: 端到端验收（27 项）
+      - name: 运行验收并写回作业摘要
         run: python3 verify_all.py
+      # 结果已由 verify_all.py 写入 $GITHUB_STEP_SUMMARY；
+      # 退出码非 0 会让本 job 失败，从而阻断 deploy job。
+
+  deploy:
+    name: 部署发布页
+    needs: e2e                       # 硬前置：验收 job 成功才会排队
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/
+      - id: deployment
+        uses: actions/deploy-pages@v4

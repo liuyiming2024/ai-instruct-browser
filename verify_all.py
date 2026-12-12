@@ -190,6 +190,17 @@ ok = sum(1 for _,c,_ in RESULTS if c)
 print('\n================ %d/%d PASS ================' % (ok, len(RESULTS)))
 for n,c,d in RESULTS:
     if not c: print('  FAILED:', n, '|', d)
+
+# 写回 CI 作业摘要：下次对话直接读这份日志即可，不必现场等跑完
+summary = os.environ.get('GITHUB_STEP_SUMMARY')
+if summary:
+    with open(summary, 'a', encoding='utf-8') as fh:
+        fh.write('\n### 端到端验收：%d/%d PASS\n\n' % (ok, len(RESULTS)))
+        fh.write('| 断言 | 结果 |\n| --- | --- |\n')
+        for n, c, d in RESULTS:
+            fh.write('| %s | %s |\n' % (n.replace('|', '/'), 'PASS' if c else 'FAIL ' + d.replace('|', '/')))
+        fh.write('\n结论：%s\n' % ('全部通过，可作为部署前置条件' if ok == len(RESULTS) else '存在失败项，禁止部署'))
+        fh.write('\ncommit: %s\n' % (os.environ.get('GITHUB_SHA', 'local')))
 tsrv.shutdown()
 srv.terminate()
 try: srv.wait(timeout=3)
