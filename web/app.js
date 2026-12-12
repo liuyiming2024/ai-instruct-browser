@@ -1,0 +1,291 @@
+/* 纯指令网页浏览器中转站 — 前端
+ * 不做截图视频流：本地保存一份「页面全部内容」的结构化存档，
+ * 服务端只推 diff，前端把 diff 应用到本地存档并就地刷新。
+ */
+const $ = s => document.querySelector(s);
+const qs = new URLSearchParams(location.search);
+const SESSION = qs.get('session') || 'default';
+const API = p => p + (p.includes('?') ? '&' : '?') + 'session=' + encodeURIComponent(SESSION);
+
+let rev = 0;
+let nodes = new Map();       // key -> node
+let order = [];              // 渲染顺序（DFS）
+let meta = {};               // url / title / text 等顶层字段
+let es = null;
+let currentView = 'mirror';
+let pendingType = null;
+
+function status(txt, bad) {
+  $('#status').textContent = txt;
+  $('#status').style.color = bad ? '#ff8f8f' : '';
+}
+
+/* ---------------- 渲染本地存档 ---------------- */
+function renderTree() {
+  const box = $('#tree');
+  box.innerHTML = '';
+  const frag = document.createDocumentFragment();
+  for (const k of order) {
+    const n = nodes.get(k);
+    if (!n) continue;
+    const row = document.createElement('div');
+    row.className = 'node' + (n.ref ? ' interactive' : '');
+    row.style.paddingLeft = (6 + Math.min(n.depth || 0, 12) * 14) + 'px';
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = n.tag;
+    const role = document.createElement('span');
+    role.className = 'role';
+    role.textContent = n.role || '';
+    row.append(tag, role);
+    if (n.ref) {
+      const b = document.createElement('b');
+      b.className = 'ref';
+      b.textContent = n.ref;
+      row.appendChild(b);
+      row.dataset.ref = n.ref;
+      row.title = '点击可下发指令';
+    }
+    const label = n.name || n.text || (n.value !== undefined ? n.value : '');
+    if (label) {
+      const t = document.createElement('span');
+      t.className = 'label';
+      t.textContent = '「' + label.slice(0, 110) + '」';
+      row.appendChild(t);
+    }
+    if (n.value !== undefined && n.value !== '') {
+      const v = document.createElement('span');
+      v.className = 'val';
+      v.textContent = ' = ' + String(n.value).slice(0, 60);
+      row.appendChild(v);
+    }
+    frag.appendChild(row);
+  }
+  box.appendChild(frag);
+  $('#nodeInfo').textContent = nodes.size + ' 节点 / ' +
+    [...nodes.values()].filter(x => x.ref).length + ' 可交互';
+}
+
+function renderMeta() {
+  $('#textview').textContent = (meta.text || '').slice(0, 1200) || '（页面无文本）';
+  $('#dl').href = API('/api/archive?rev=' + rev);
+  status('rev ' + rev + ' · ' + (meta.title || meta.url || '—'));
+}
+
+function loadFull() {
+  return fetch(API('/api/state?full=1')).then(r => r.json()).then(d => {
+    if (!d.ok) throw new Error(d.error || 'state 失败');
+    rev = d.rev;
+    const st = d.state;
+    nodes = new Map();
+    order = [];
+    for (const n of (st.nodes || [])) { nodes.set(n.key, n); order.push(n.key); }
+    meta = st;
+    renderTree(); renderMeta(); renderMirror();
+  });
+}
+
+/* ---------------- 本地模拟：把整站存档还原成可点的页面 ----------------
+ * 存档里的完整 outerHTML 直接塞进 srcdoc；sandbox 不给 allow-scripts，
+ * 所以快照里的 JS 不会重跑，它只是一个「保存到本地」的静态页面。
+ * 所有点击/输入被父页面捕获，转成纯指令回传服务器，在真实 Chrome 里执行；
+ * 执行产生新 rev 后重新拉取存档重建模拟 —— 这就是「回退回去由服务器操作」。
+ */
+function renderMirror() {
+  if (currentView !== 'mirror') return;
+  fetch(API('/api/archive?rev=' + rev)).then(r => r.json()).then(a => {
+    if (!a || a.rev !== rev || !a.html) return;
+    const base = (a.url || '').replace(/"/g, '&quot;');
+    const guard = `<base href="${base}"><style>
+      html,body{background:#fff;color:#111}
+      img{max-width:100%}
+      [data-ib-ref]{outline:1px dashed rgba(0,140,255,.28);cursor:pointer}
+      [data-ib-ref]:hover{outline:2px solid #008cff;background:rgba(0,140,255,.06)}
+      input,textarea,select{outline:1px solid #7aa7d9}
+    </style>`;
+    let html = a.html || '';
+    if (/<head[^>]*>/i.test(html)) html = html.replace(/<head([^>]*)>/i, '<head$1>' + guard);
+    else html = guard + html;
+    const f = $('#mirror');
+    f.srcdoc = html;
+    $('#mirrorNote').textContent = '本地快照 rev ' + rev + ' · ' + (a.url || '') +
+      ' · 操作回传服务器执行';
+  }).catch(() => {});
+}
+
+function bindMirror(doc) {
+  if (!doc || doc.__ibBound) return;
+  doc.__ibBound = true;
+  doc.addEventListener('click', e => {
+    const el = e.target.closest && e.target.closest('[data-ib-ref]');
+    if (!el) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const ref = el.getAttribute('data-ib-ref');
+    if (el.tagName === 'A' && el.getAttribute('href')) {
+      let href = el.getAttribute('href');
+      try { href = new URL(href, doc.baseURI).href; } catch (_) {}
+      send('goto ' + href);
+    } else {
+      send('click ' + ref);
+    }
+  }, true);
+  const onInput = e => {
+    const el = e.target;
+    if (!el || !el.getAttribute) return;
+    const ref = el.getAttribute('data-ib-ref');
+    if (!ref) return;
+    const val = el.value !== undefined ? el.value : el.innerText;
+    clearTimeout(pendingType);
+    pendingType = setTimeout(() => send('type ' + ref + ' ' + val), 450);
+  };
+  doc.addEventListener('input', onInput, true);
+  doc.addEventListener('change', onInput, true);
+  doc.addEventListener('submit', e => {
+    e.preventDefault();
+    status('表单提交已拦截，请用 press eN Enter 指令');
+  }, true);
+}
+
+$('#mirror').addEventListener('load', () => {
+  try { bindMirror($('#mirror').contentDocument); } catch (_) {}
+});
+
+/* ---------------- 只应用变动 ---------------- */
+function applyDiff(d) {
+  if (!d || d.rev <= rev) return false;
+  if (d.op === 'full') { loadFull(); return true; }
+  for (const c of d.changes) {
+    if (c.op === 'add') {
+      const parent = c.key.slice(0, c.key.lastIndexOf('/'));
+      const n = {key:c.key, tag:c.tag, role:c.role, name:c.name || '',
+                 text:c.text || '', ref:c.ref, parent:parent,
+                 depth:Math.max(1, c.key.split('/').length - 1)};
+      nodes.set(c.key, n);
+      // 插到同父最后一个兄弟之后，保持 DFS 顺序
+      let at = -1;
+      for (let i = order.length - 1; i >= 0; i--) {
+        const cur = nodes.get(order[i]);
+        if (cur && (cur.key === parent || cur.parent === parent)) { at = i + 1; break; }
+      }
+      if (at >= 0) order.splice(at, 0, c.key); else order.push(c.key);
+    } else if (c.op === 'remove') {
+      nodes.delete(c.key);
+      const i = order.indexOf(c.key);
+      if (i >= 0) order.splice(i, 1);
+    } else if (c.op === 'change') {
+      if (!c.key) {
+        if (c.field === 'text')
+          meta.text = (c.preview || '') + '\n…（增量预览；完整文本见 /api/archive）';
+        else meta[c.field] = c.to;
+      } else {
+        const n = nodes.get(c.key);
+        if (n) {
+          n[c.field] = c.to;
+          if (c.field === 'ref') n.ref = c.to;
+        } else {
+          nodes.set(c.key, {key:c.key, [c.field]:c.to, depth:1});
+          order.push(c.key);
+        }
+      }
+    }
+  }
+  rev = d.rev;
+  renderTree(); renderMeta(); renderMirror();
+  return true;
+}
+
+function pushDiff(d) {
+  if (!applyDiff(d)) return;
+  const box = $('#diffs');
+  const item = document.createElement('div');
+  item.className = 'diff';
+  item.innerHTML = '<div class="dh">rev ' + d.rev + ' ← ' + (d.base ?? '—') +
+                   ' · ' + d.summary + '</div>';
+  for (const c of (d.changes || []).slice(0, 40)) {
+    const row = document.createElement('div');
+    row.className = 'dc ' + c.op;
+    let s = c.op.toUpperCase().padEnd(6) + ' ';
+    if (c.ref) s += '[' + c.ref + '] ';
+    if (c.key) s += c.key.split('/').slice(-2).join('/') + ' ';
+    if (c.field) s += c.field + ': ' + JSON.stringify(c.from ?? c.from_len ?? '') +
+                      ' → ' + JSON.stringify(c.to ?? c.to_len ?? c.preview ?? '');
+    else s += (c.tag || '') + ' ' + (c.name || c.text || '');
+    row.textContent = s.slice(0, 260);
+    item.appendChild(row);
+  }
+  box.prepend(item);
+  while (box.children.length > 60) box.lastChild.remove();
+  $('#diffInfo').textContent = d.summary;
+}
+
+/* ---------------- SSE 变更同步 ---------------- */
+function connectStream() {
+  if (es) es.close();
+  es = new EventSource(API('/api/stream?since=' + rev));
+  es.onmessage = e => {
+    try { pushDiff(JSON.parse(e.data)); } catch (_) {}
+  };
+  es.onerror = () => { status('同步断开，重试中…', true); };
+  es.onopen = () => { status('rev ' + rev + ' · 已连接'); };
+}
+
+/* ---------------- 指令 ---------------- */
+function send(line) {
+  if (!line.trim()) return;
+  return fetch(API('/api/command'), {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({session:SESSION, line})
+  }).then(r => r.json()).then(d => {
+    $('#cmdout').textContent = d.ok
+      ? '> ' + line + '\n' + d.out + '\nrev ' + d.rev + ' · ' + (d.diff?.summary || '')
+      : 'ERROR ' + d.error;
+    if (d.ok) {
+      if (d.diff) pushDiff(d.diff);
+      if (d.state) {
+        meta.url = d.state.url; meta.title = d.state.title;
+        meta.text = d.state.text;
+        renderMeta();
+      }
+      renderMirror();
+    }
+  }).catch(e => { $('#cmdout').textContent = 'ERROR ' + e; });
+}
+
+/* ---------------- 事件 ---------------- */
+$('#openBtn').onclick = () => send('goto ' + $('#url').value.trim());
+$('#url').onkeydown = e => { if (e.key === 'Enter') $('#openBtn').click(); };
+$('#sendBtn').onclick = () => { send($('#cmd').value); $('#cmd').value = ''; };
+$('#cmd').onkeydown = e => { if (e.key === 'Enter') $('#sendBtn').click(); };
+document.querySelectorAll('[data-cmd]').forEach(b => {
+  b.onclick = () => send(b.dataset.cmd);
+});
+document.querySelectorAll('.tab').forEach(b => {
+  b.onclick = () => {
+    currentView = b.dataset.view;
+    document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === b));
+    $('#mirrorWrap').hidden = currentView !== 'mirror';
+    $('#mirrorNote').hidden = currentView !== 'mirror';
+    $('#tree').hidden = currentView !== 'tree';
+    if (currentView === 'mirror') renderMirror(); else renderTree();
+  };
+});
+
+let activeRef = null;
+$('#tree').onclick = e => {
+  const row = e.target.closest('.node.interactive');
+  if (!row) return;
+  activeRef = row.dataset.ref;
+  const n = [...nodes.values()].find(x => x.ref === activeRef);
+  $('#actlabel').textContent = activeRef + ' · ' + (n?.tag || '') + ' · ' + (n?.name || n?.text || '').slice(0, 40);
+  $('#actbar').hidden = false;
+};
+$('#actClick').onclick = () => { send('click ' + activeRef); $('#actbar').hidden = true; };
+$('#actType').onclick = () => {
+  send('type ' + activeRef + ' ' + $('#actInput').value);
+  $('#actInput').value = ''; $('#actbar').hidden = true;
+};
+$('#actInput').onkeydown = e => { if (e.key === 'Enter') $('#actType').click(); };
+$('#actClose').onclick = () => { $('#actbar').hidden = true; };
+
+loadFull().then(connectStream).catch(e => status('初始化失败: ' + e, true));

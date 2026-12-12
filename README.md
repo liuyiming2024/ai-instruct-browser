@@ -1,0 +1,198 @@
+# 纯指令网页浏览器中转站
+
+一个网页，同时是「网上浏览器」和「给 AI 用的浏览器 API」。
+
+它启动一个**真实 Chrome** 打开任意网页，把页面**所有内容**（渲染后的 DOM 树、文本、表单值、链接、图片、标题、URL、滚动位置、完整 HTML）采集成带版本号 `rev` 的全量存档落盘；不靠持续截图当视频流，而是**只把相邻两版的变动（diff）同步出去**。用户和 AI 都通过同一套纯指令 API 下发操作，指令在真实 Chrome 里执行，执行完立刻返回本次变动。
+
+---
+
+## 它解决了什么
+
+以前那种「只能读初始 HTML」的方式看不到 JS 渲染后的内容，点不了按钮、填不了表单、没有登录态。这里：
+
+- 真实 Chrome 渲染 → 看得见 SPA / 延迟加载的内容
+- 无头或有头均可，可用独立 Profile 持久化 Cookie / 登录态
+- 页面状态以**结构化文本**表达（每个可交互元素带 `ref=eN`），AI 无需截图猜坐标
+- 用户侧网页看到的是「页面内容存档 + 变更流」，可直接点元素或输指令操作
+- 截图是**按需**的一个指令，不是主链路
+
+---
+
+## 架构
+
+```
+用户网页(本地模拟) / AI ──指令──▶ HTTP API ──▶ CDP ──▶ 真实 Chrome ──▶ 目标网页
+     ▲                                                        │
+     └──── 整站全量存档(rev) + 增量 diff(SSE/轮询) ◀────────────┘
+```
+
+1. `capture()`：注入 JS 采集**渲染后的整页内容**，产出 `state`，写 `data/<会话>/rev-XXXXXX.json`（含完整 `outerHTML`）
+2. `diff_states()`：按稳定 key 对齐节点，输出 add / remove / change
+3. `/api/stream`：SSE 把 diff 推给网页；`/api/state?since=N`：AI 轮询取增量
+4. `/api/command`：指令在 Chrome 执行 → 采集新 rev → 响应里直接带本次 diff
+
+稳定 key 不含易变文本，因此插入一行列表不会让后续节点集体报「变动」。
+
+### 本地模拟层（不做截图视频流）
+
+用户侧网页的「本地模拟」标签把某一版存档的完整 HTML 塞进 `srcdoc` iframe：
+
+- **整站保存，不是逐帧截图**：一份 JSON 就是一版页面全部内容，比视频流小得多，可回放、可离线查询
+- **sandbox 不给 `allow-scripts`**：快照里的 JS 不会重跑，它只是「保存到本地」的静态页面，不会二次发请求、不会误触发原站脚本
+- 采集时给可交互元素打了 `data-ib-ref`，所以本地模拟页天然知道每个元素对应哪个指令编号
+- **用户点击/输入 → 父页面捕获 → 转成 `click eN` / `type eN …` 回传服务器 → 真实 Chrome 执行 → 产生新 rev → 重建本地模拟**
+- 切到「结构树」标签可看同一份存档的节点表与全部变动记录
+
+这就是「在这边操作，回退回去由服务器跑」：本地只负责呈现与收集意图，所有真实操作都在服务端那台 Chrome 上发生。
+
+### 对 AI 的意义
+
+任何 AI 只要会发 HTTP、会读文本就能用：`snapshot` 拿 `refs` → 发一行指令 → 读返回的 `diff`。不需要视觉模型、不需要截图、不需要浏览器插件。
+
+---
+
+## 快速开始
+
+```bash
+pip install -r requirements.txt
+python3 server.py
+# 打开 http://127.0.0.1:8765
+```
+
+需要本机有 Chrome / Chromium。常用参数：
+
+```bash
+python3 server.py --headful                 # 有界面
+python3 server.py --profile /path/to/dir   # 持久化登录态（Cookie）
+python3 server.py --port 9000 --chrome-port 9333
+python3 server.py --no-chrome              # 连你自己已启动的 Chrome(--remote-debugging-port)
+```
+
+自测页：`demo.html` 的列表由 JS 延迟渲染，且按钮/输入框绑定事件，可用来验证「渲染后内容可见、点击与输入生效、diff 正确」。
+
+```bash
+curl -X POST localhost:8765/api/open -H 'Content-Type: application/json' \
+  -d '{"url":"file:///绝对路径/demo.html"}'
+```
+
+---
+
+## API
+
+所有接口都接受 `session`（默认 `default`）；不同会话是不同标签页，互相隔离。
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/` | 用户操作网页 |
+| POST | `/api/open` | `{"url":"..."}` 转接网页 |
+| POST | `/api/command` | 下发指令（见下） |
+| POST | `/api/line` | `{"text":"click e1"}` 纯文本指令 |
+| GET | `/api/state?since=0&full=1` | 全量存档；`since=N` 时只返回 N 之后的 diff |
+| GET | `/api/stream?since=N` | SSE 实时变更流 |
+| GET | `/api/archive?rev=N` | 取任一版本的完整存档 JSON（含 HTML） |
+| GET | `/api/health` | 会话列表 |
+
+`/api/command` 两种写法等价：
+
+```bash
+# 结构化
+curl -X POST localhost:8765/api/command -H 'Content-Type: application/json' \
+  -d '{"cmd":"type","ref":"e2","text":"你好"}'
+
+# 纯指令（AI 直接吐一行文本即可）
+curl -X POST localhost:8765/api/command -H 'Content-Type: application/json' \
+  -d '{"line":"click e1"}'
+```
+
+响应示例：
+
+```json
+{
+  "ok": true,
+  "out": "CLICKED BUTTON 点我加一行",
+  "rev": 3,
+  "diff": {"base":2,"rev":3,"op":"diff","summary":"2 处变动","changes":[
+    {"op":"add","key":"/body[1]/div[1]/ul[1]/li[4]", ...},
+    {"op":"change","ref":null,"field":"text","from_len":120,"to_len":148}
+  ]},
+  "state": {"url":"...","title":"...","text":"...","refs":{...}}
+}
+```
+
+给 AI 的最小循环：**`snapshot` → 读 `refs` → 发 `click/type` → 读返回的 `diff`**，全程纯文本，不需要图片。
+
+---
+
+## 指令集
+
+| 指令 | 说明 |
+| --- | --- |
+| `goto <url>` / `open <url>` | 转接网页 |
+| `snapshot` / `save` | 重新采集全量内容 |
+| `click <ref>` | 点击（元素自身 click，兼容 React/Vue） |
+| `realclick <ref>` | CDP 真实鼠标坐标点击 |
+| `type <ref> <text>` | 输入（native setter + input/change 事件） |
+| `press <ref> <key>` | Enter / Tab / Escape 等 |
+| `eval <js>` | 执行任意 JS 并返回结果 |
+| `text` | 返回 body.innerText |
+| `wait <ms>` / `waitfor <css>` | 等待 |
+| `scroll <px>` / `back` / `forward` | 滚动与历史 |
+| `cookies` | 查看当前域 Cookie |
+| `screenshot` | 按需截图（非主链路） |
+
+`instruct_browser.py` 是同一套指令的**纯 CLI / stdin-stdout 版**，不启 HTTP，适合直接接 agent：
+
+```bash
+echo 'goto https://example.com' | python3 instruct_browser.py --jsonl
+python3 instruct_browser.py --repl --profile /path/to/profile --headful
+```
+
+---
+
+## 全量存档
+
+每次采集写一份：
+
+```
+data/<session>/rev-000001.json   # 含完整 outerHTML、DOM 节点表、refs、文本、链接、图片、meta
+data/<session>/latest.json       # 当前版本指针
+data/<session>/shot-N.png        # 仅在调用 screenshot 时产生
+```
+
+内存只留最近 60 版，磁盘保留全部，可回放、可比对、可离线查询。
+
+---
+
+## 安全边界（务必读）
+
+- 默认只监听 `127.0.0.1`。**不要把本服务暴露到公网**：任何能访问 API 的人等于拿到了这个 Chrome 的完整控制权（读页面、执行 JS、读 Cookie）。
+- 不要在带敏感登录态的 Profile 上接入不可信的 AI 或第三方调用方。
+- 目标站点的验证码、登录墙、反自动化策略照常生效；本工具不绕过任何风控，只是把浏览器能力以文本指令暴露出来。
+- 采集到的页面内容属于目标站点，存档仅自用，勿公开分发。
+
+---
+
+## 部署选型（永久免费 / 仅邮箱或手机号 / 不绑卡）
+
+本服务要跑一个真实 Chrome，**内存是第一约束**，静态托管和纯 Serverless 都不够。
+
+| 优先 | 平台 | 注册 | 免费规格 | 主要代价 |
+| --- | --- | --- | --- | --- |
+| 1 | Hugging Face Spaces（Docker / CPU Basic） | 邮箱 | 2 vCPU / 16GB / 50GB，无卡 | 48h 无访问休眠；磁盘不持久，存档要外挂 |
+| 2 | Render Free Web Service | 邮箱 | 512MB / 0.1 CPU，750 实例小时/月，无卡 | 15 分钟无请求休眠、冷启动约 1 分钟；内存跑 Chrome 偏紧 |
+| 3 | 三丰云免费云服 | 手机号 + 实名 | 可跑 Docker/Python | 每 5 天手动续期，不承诺永久 |
+| 4 | Serv00 | 邮箱（人工审核） | 512MB / FreeBSD / SSH + cron | 90 天要登录保号；TOS 明确禁代理/VPN/隧道 |
+
+- **Supabase**：适合放存档元数据、鉴权、Realtime 广播，**不能跑 Chrome 进程**，只作辅助层。
+- **Cloudflare Workers Browser Rendering**：免费档每天仅 10 分钟浏览器时长，只够验证链路。
+- 三丰云、Serv00 这类国内/共享主机若要绑自定义域名，需按当地要求备案。
+
+### 关于「访问境外合规站点」
+
+本架构带来的体感改善来自**只回传结构化内容与增量 diff、用户侧只连一个端点、不反复拉取整页资源**，不是网络层穿透。目标站点能否打开取决于服务端所在网络；请只访问你有权访问的合规站点，并遵守当地法规与目标站 TOS。免费主机普遍禁止把服务当代理/VPN/隧道使用，部署时请勿以此用途对外提供。
+
+---
+
+## 许可
+
+MIT。

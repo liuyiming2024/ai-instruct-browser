@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>纯指令网页浏览器中转站</title>
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+
+<header>
+  <div class="brand">IB<span>／中转站</span></div>
+  <div class="bar">
+    <input id="url" placeholder="输入网址，回车转接…" value="https://example.com">
+    <button id="openBtn">打开</button>
+  </div>
+  <div class="status" id="status">连接中…</div>
+</header>
+
+<main>
+  <section class="pane">
+    <div class="pane-h">
+      <span>页面内容存档</span>
+      <span class="tabs">
+        <button class="tab active" data-view="mirror">本地模拟</button>
+        <button class="tab" data-view="tree">结构树</button>
+      </span>
+      <span class="hint" id="nodeInfo">—</span>
+      <a id="dl" href="#" download>下载全量 JSON</a>
+    </div>
+    <div class="mirror-note" id="mirrorNote">本地快照 · 在此点击/输入会回传服务器，在真实 Chrome 里执行</div>
+    <div class="mirror-wrap" id="mirrorWrap">
+      <iframe id="mirror" sandbox="allow-same-origin" title="页面本地模拟"></iframe>
+    </div>
+    <div class="tree" id="tree" hidden></div>
+    <div class="textview" id="textview"></div>
+  </section>
+
+  <section class="pane side">
+    <div class="pane-h"><span>变更流</span><span class="hint" id="diffInfo">等待变动</span></div>
+    <div class="diffs" id="diffs"></div>
+    <div class="pane-h sub"><span>操作</span></div>
+    <div class="ops">
+      <button data-cmd="snapshot">重新采集</button>
+      <button data-cmd="back">后退</button>
+      <button data-cmd="forward">前进</button>
+      <button data-cmd="screenshot">按需截图</button>
+    </div>
+    <div class="pane-h sub"><span>纯指令输入</span></div>
+    <div class="cmdbox">
+      <input id="cmd" placeholder="例：click e1  /  type e2 你好  /  eval document.title">
+      <button id="sendBtn">执行</button>
+    </div>
+    <div class="cmdout" id="cmdout">指令会送到真实 Chrome 执行，变动自动同步回来。</div>
+  </section>
+</main>
+
+<div class="actbar" id="actbar" hidden>
+  <span id="actlabel"></span>
+  <button id="actClick">点击</button>
+  <input id="actInput" placeholder="输入内容">
+  <button id="actType">输入</button>
+  <button id="actClose">×</button>
+</div>
+
+<script src="/web/app.js"></script>
+</body>
+</html>

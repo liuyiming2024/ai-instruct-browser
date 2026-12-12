@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>IB Demo</title></head>
+<body>
+  <h1>纯指令浏览器自测页</h1>
+  <p>下面这个列表在初始 HTML 里是空的，由 JS 延迟渲染。</p>
+  <div id="list"></div>
+  <button id="add">点我加一行</button>
+  <input id="name" placeholder="输入点东西" />
+  <p id="echo">回显：（空）</p>
+  <p id="count">计数器：0</p>
+
+<script>
+// 故意延迟，模拟真实 SPA 的 JS 渲染
+setTimeout(() => {
+  const ul = document.createElement('ul');
+  for (let i = 1; i <= 3; i++) {
+    const li = document.createElement('li');
+    li.textContent = 'JS 渲染出来的第 ' + i + ' 行';
+    ul.appendChild(li);
+  }
+  document.getElementById('list').appendChild(ul);
+}, 250);
+
+let n = 0;
+document.getElementById('add').addEventListener('click', () => {
+  n += 1;
+  const li = document.createElement('li');
+  li.textContent = '点击后新增的第 ' + n + ' 行';
+  document.querySelector('#list ul').appendChild(li);
+  document.getElementById('count').textContent = '计数器：' + n;
+});
+
+// 用 input 事件读取，检验 type 指令是否真派发了事件
+document.getElementById('name').addEventListener('input', e => {
+  document.getElementById('echo').textContent = '回显：' + e.target.value;
+});
+</script>
+</body>
+</html>

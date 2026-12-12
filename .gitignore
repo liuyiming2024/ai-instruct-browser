@@ -1,0 +1,12 @@
+# 凭证与本地状态：绝不入库
+.gh_token
+*.token
+.env
+.chrome-profile/
+.chrome-profile*/
+
+data/
+__pycache__/
+*.pyc
+*.png
+.DS_Store

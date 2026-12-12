@@ -1,0 +1,732 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+server.py — 纯指令网页浏览器中转站（服务端）
+
+设计要点（按需求）：
+1. 一个真实 Chrome 跑目标网页（CDP 驱动），网页本身可「转接」任意 URL。
+2. 不靠持续截图当视频流：每次把页面「所有内容」采集成结构化全量存档
+   （渲染后 DOM 树 / 文本 / 表单值 / 链接 / 图片 / 标题 / URL / 滚动位置 / HTML），
+   带版本号 rev 落盘。
+3. 相邻两版做 diff，只把「变动」同步给前端（SSE 实时推 / API 轮询取）。
+4. 用户与 AI 都通过同一套指令 API 下发操作，指令在真实 Chrome 里执行，
+   执行完立刻采集新版本并返回本次 diff —— 一次往返拿到「指令 + 变动」。
+
+仅监听 127.0.0.1。请勿把本服务暴露到公网，也勿在带敏感登录态的
+Chrome 上接入不可信的调用方。
+"""
+
+import argparse
+import base64
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+import requests
+import websocket  # websocket-client
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(ROOT, "data")
+WEB = os.path.join(ROOT, "web")
+
+
+# ------------------------------------------------------------------ CDP
+
+class CDP:
+    def __init__(self, ws_url, timeout=20):
+        self.ws = websocket.create_connection(ws_url, timeout=timeout)
+        self.seq = 0
+        self.lock = threading.RLock()
+
+    def call(self, method, params=None, timeout=25):
+        with self.lock:
+            self.seq += 1
+            mid = self.seq
+            self.ws.send(json.dumps({"id": mid, "method": method,
+                                     "params": params or {}}, ensure_ascii=False))
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                raw = self.ws.recv()
+                if not raw:
+                    continue
+                msg = json.loads(raw)
+                if msg.get("id") == mid:
+                    if "error" in msg:
+                        raise RuntimeError("CDP %s: %s" % (method, msg["error"]))
+                    return msg.get("result", {})
+            raise TimeoutError("CDP %s 超时" % method)
+
+    def js(self, expr, await_promise=False):
+        r = self.call("Runtime.evaluate", {
+            "expression": expr, "returnByValue": True,
+            "awaitPromise": await_promise, "userGesture": True,
+        })
+        if "exceptionDetails" in r:
+            d = r["exceptionDetails"]
+            raise RuntimeError("JS 异常: " + str(d.get("text", d)))
+        return r.get("result", {}).get("value")
+
+    def close(self):
+        try:
+            self.ws.close()
+        except Exception:
+            pass
+
+
+# ------------------------------------------- 全量采集：把页面所有内容存下来
+
+CAPTURE_JS = r"""
+(() => {
+  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','LINK','META','HEAD','SVG','PATH']);
+  const INTERACTIVE = 'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"],[onclick],[tabindex]';
+  const ROLES = {A:'link',BUTTON:'button',INPUT:'textbox',TEXTAREA:'textbox',
+    SELECT:'combobox',SUMMARY:'button',H1:'heading',H2:'heading',H3:'heading',
+    H4:'heading',H5:'heading',H6:'heading',LI:'listitem',UL:'list',OL:'list',
+    IMG:'img',TABLE:'table',TR:'row',TD:'cell',TH:'columnheader',NAV:'navigation',
+    FORM:'form',MAIN:'main',ARTICLE:'article',SECTION:'section'};
+
+  const nodes = [];
+  let n = 0;
+
+  function visible(el) {
+    if (!(el instanceof Element)) return false;
+    if (el.closest('[hidden],[aria-hidden="true"]')) return false;
+    const s = getComputedStyle(el);
+    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+    const r = el.getBoundingClientRect();
+    return !(r.width === 0 && r.height === 0 && s.position !== 'fixed');
+  }
+
+  function role(el) {
+    const tag = el.tagName;
+    if (el.getAttribute('role')) return el.getAttribute('role');
+    if (tag === 'INPUT') {
+      return ({checkbox:'checkbox',radio:'radio',submit:'button',button:'button',
+               range:'slider',file:'button'})[el.type] || 'textbox';
+    }
+    return ROLES[tag] || tag.toLowerCase();
+  }
+
+  function accessibleName(el) {
+    let s = el.getAttribute('aria-label') || el.getAttribute('alt') || '';
+    if (!s && el.id) {
+      const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (l) s = l.innerText.trim();
+    }
+    if (!s && el.closest('label')) s = el.closest('label').innerText.trim();
+    if (!s && el.placeholder) s = el.placeholder;
+    return s.replace(/\s+/g,' ').slice(0,90);
+  }
+
+  function nthOfType(el) {
+    let i = 1, p = el.previousElementSibling;
+    while (p) { if (p.tagName === el.tagName) i += 1; p = p.previousElementSibling; }
+    return i;
+  }
+
+  // 稳定 key：不含易变的文本/值，插入兄弟节点不会让已有节点集体改 key
+  function keyOf(el, parentKey) {
+    const tag = el.tagName.toLowerCase();
+    let k = parentKey + '/' + tag + '[' + nthOfType(el) + ']';
+    if (el.id) k += '#' + el.id;
+    const ph = el.getAttribute('placeholder');
+    if (ph) k += '{p:' + ph.slice(0,16) + '}';
+    const al = el.getAttribute('aria-label');
+    if (al) k += '{a:' + al.slice(0,16) + '}';
+    return k;
+  }
+
+  function attrs(el) {
+    const out = {};
+    for (const k of ['id','class','name','type','href','src','target','title','role']) {
+      const v = el.getAttribute(k);
+      if (v) out[k] = String(v).slice(0,160);
+    }
+    if (el.href) out.hrefResolved = el.href.slice(0,300);
+    if (el.currentSrc) out.srcResolved = el.currentSrc.slice(0,300);
+    return out;
+  }
+
+  function walk(el, parentKey, depth) {
+    if (depth > 20 || nodes.length > 900) return;
+    for (const child of el.children) {
+      if (!(child instanceof Element)) continue;
+      if (SKIP.has(child.tagName) || !visible(child)) continue;
+      const key = keyOf(child, parentKey);
+      const tag = child.tagName.toLowerCase();
+      const hasElChild = [...child.children].some(c => c instanceof Element && visible(c));
+      const leafText = hasElChild ? '' : (child.innerText || '').replace(/\s+/g,' ').trim().slice(0,240);
+      const nm = accessibleName(child);
+      const node = {
+        key: key, parent: parentKey, tag: tag, role: role(child),
+        name: nm, text: leafText, depth: depth,
+        attrs: attrs(child),
+      };
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+        node.value = String(child.value).slice(0,300);
+      }
+      if (child.disabled) node.disabled = true;
+      if (child.checked === true) node.checked = true;
+      if (child.matches(INTERACTIVE)) {
+        n += 1;
+        node.ref = 'e' + n;
+        child.setAttribute('data-ib-ref', node.ref);
+      }
+      nodes.push(node);
+      walk(child, key, depth + 1);
+    }
+  }
+
+  // 清旧编号，避免上一轮残留 ref 误导指令
+  document.querySelectorAll('[data-ib-ref]').forEach(e => e.removeAttribute('data-ib-ref'));
+
+  const bodyText = (document.body ? document.body.innerText : '').replace(/\s+$/,'');
+  const state = {
+    url: location.href,
+    title: document.title,
+    readyState: document.readyState,
+    scroll: {x: window.scrollX, y: window.scrollY},
+    viewport: {w: innerWidth, h: innerHeight},
+    html: '',   // 等 walk 打完 data-ib-ref 后再取，见末尾
+    text: bodyText,
+    nodes: nodes,
+    links: [...document.querySelectorAll('a[href]')].slice(0,120)
+      .map(a => ({text:(a.innerText||'').trim().slice(0,80), href:a.href})),
+    images: [...document.querySelectorAll('img')].slice(0,80)
+      .map(i => ({alt:i.alt||'', src:i.currentSrc || i.src})),
+    meta: Object.fromEntries([...document.querySelectorAll('meta[name],meta[property]')]
+      .slice(0,30).map(m => [m.getAttribute('name')||m.getAttribute('property'),
+                             (m.getAttribute('content')||'').slice(0,300)])),
+    forms: nodes.filter(x => 'value' in x).map(x => ({ref:x.ref, key:x.key, value:x.value})),
+    refs: Object.fromEntries(nodes.filter(x => x.ref)
+      .map(x => [x.ref, {tag:x.tag, role:x.role, name:x.name, key:x.key}])),
+  };
+  walk(document.body || document.documentElement, '', 0);
+  // walk 在 state 组装后才跑，需要把结果挂回去
+  state.nodes = nodes;
+  state.refs = Object.fromEntries(nodes.filter(x => x.ref)
+    .map(x => [x.ref, {tag:x.tag, role:x.role, name:x.name, key:x.key}]));
+  state.forms = nodes.filter(x => 'value' in x)
+    .map(x => ({ref:x.ref, key:x.key, value:x.value}));
+  // 此时所有可交互元素已带上 data-ib-ref，本地模拟页才能把点击映射成 click eN
+  state.html = document.documentElement.outerHTML;
+  return state;
+})()
+"""
+
+CLICK_JS = """(() => {
+  const el = document.querySelector('[data-ib-ref="__REF__"]');
+  if (!el) return 'NO_SUCH_REF';
+  el.scrollIntoView({block:'center'}); el.click();
+  return 'CLICKED ' + el.tagName + ' ' + (el.innerText || el.value || '').trim().slice(0,80);
+})()"""
+
+TYPE_JS = """(() => {
+  const el = document.querySelector('[data-ib-ref="__REF__"]');
+  if (!el) return 'NO_SUCH_REF';
+  const val = __VAL__;
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+              : el.tagName === 'SELECT'  ? HTMLSelectElement.prototype
+              : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  if (setter) setter.call(el, val); else el.value = val;
+  el.dispatchEvent(new Event('input', {bubbles:true}));
+  el.dispatchEvent(new Event('change', {bubbles:true}));
+  el.focus();
+  return 'TYPED ' + JSON.stringify(el.value).slice(0,160);
+})()"""
+
+RECT_JS = """(() => {
+  const el = document.querySelector('[data-ib-ref="__REF__"]');
+  if (!el) return null;
+  el.scrollIntoView({block:'center'});
+  const r = el.getBoundingClientRect();
+  return {x:r.left + r.width/2, y:r.top + r.height/2};
+})()"""
+
+PRESS_JS = """(() => {
+  const el = document.querySelector('[data-ib-ref="__REF__"]');
+  if (!el) return 'NO_SUCH_REF';
+  el.focus();
+  const k = __KEY__;
+  const map = {Enter:13,Tab:9,Escape:27,Backspace:8,ArrowDown:40,ArrowUp:38,Space:32};
+  const code = map[k] || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 13);
+  for (const t of ['keydown','keyup'])
+    el.dispatchEvent(new KeyboardEvent(t,{key:k,code:k,keyCode:code,which:code,bubbles:true}));
+  if (k === 'Enter' && el.form)
+    el.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+  return 'PRESSED ' + k;
+})()"""
+
+FIELDS = ("tag", "role", "name", "text", "value", "disabled", "checked", "attrs", "ref")
+
+
+def wait_stable(cdp, settle_ms=350, max_ms=2500):
+    """等 JS 渲染把 DOM 稳定下来，避免把「刚渲染出来」误报成指令产生的变动。"""
+    start = time.time()
+    last, same = None, 0
+    while (time.time() - start) * 1000 < max_ms:
+        sig = cdp.js("document.body ? "
+                     "[document.body.children.length, "
+                     "document.body.innerText.length, "
+                     "document.querySelectorAll('*').length].join(',') : '0'")
+        if sig == last:
+            same += 1
+        else:
+            same, last = 0, sig
+        if same >= 2 and (time.time() - start) * 1000 >= settle_ms:
+            break
+        time.sleep(0.12)
+
+
+def diff_states(old, new):
+    """只输出变动，不重传整页内容。"""
+    if old is None:
+        return {"base": None, "rev": new["rev"], "op": "full",
+                "summary": "首次全量采集", "changes": []}
+    changes = []
+    for f in ("url", "title", "readyState", "scroll", "viewport"):
+        if old.get(f) != new.get(f):
+            changes.append({"op": "change", "field": f,
+                            "from": old.get(f), "to": new.get(f)})
+    if old.get("text") != new.get("text"):
+        changes.append({"op": "change", "field": "text",
+                        "from_len": len(old.get("text") or ""),
+                        "to_len": len(new.get("text") or ""),
+                        "preview": (new.get("text") or "")[:160]})
+    a = {x["key"]: x for x in old.get("nodes", [])}
+    b = {x["key"]: x for x in new.get("nodes", [])}
+    for k in b:
+        if k not in a:
+            x = b[k]
+            changes.append({"op": "add", "key": k, "tag": x["tag"],
+                            "role": x["role"], "ref": x.get("ref"),
+                            "name": x.get("name", ""), "text": (x.get("text") or "")[:120]})
+        else:
+            for f in FIELDS:
+                if a[k].get(f) != b[k].get(f):
+                    changes.append({"op": "change", "key": k, "ref": b[k].get("ref"),
+                                    "field": f, "from": a[k].get(f), "to": b[k].get(f)})
+    for k in a:
+        if k not in b:
+            changes.append({"op": "remove", "key": k, "tag": a[k]["tag"],
+                            "ref": a[k].get("ref"), "name": a[k].get("name", "")})
+    changes.sort(key=lambda c: (0 if c["op"] == "remove" else 1, c.get("key", "")))
+    return {"base": old["rev"], "rev": new["rev"], "op": "diff",
+            "summary": "%d 处变动" % len(changes), "changes": changes[:400]}
+
+
+# ------------------------------------------------------------------ 会话
+
+class Session:
+    def __init__(self, name, cdp):
+        self.name = name
+        self.cdp = cdp
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
+        self.rev = 0
+        self.states = {}     # rev -> 全量 state（内存）
+        self.diffs = {}      # rev -> diff
+        self.dir = os.path.join(DATA, name)
+        os.makedirs(self.dir, exist_ok=True)
+        cdp.call("Page.enable")
+        cdp.call("Runtime.enable")
+        cdp.call("Network.enable")
+
+    def capture(self):
+        """采集全量内容 -> 落盘 -> 算 diff -> 通知订阅者。"""
+        with self.lock:
+            raw = self.cdp.js(CAPTURE_JS)
+            self.rev += 1
+            st = {"rev": self.rev, "ts": time.time(),
+                  "ts_human": time.strftime("%Y-%m-%d %H:%M:%S"),
+                  **{k: v for k, v in raw.items() if k != "html"}}
+            st["html_len"] = len(raw.get("html") or "")
+            # 「所有内容」全量存档写文件（含完整 HTML），API 默认不重传大字段
+            full = dict(st)
+            full["html"] = raw.get("html") or ""
+            with open(os.path.join(self.dir, "rev-%06d.json" % self.rev), "w",
+                      encoding="utf-8") as f:
+                json.dump(full, f, ensure_ascii=False)
+            with open(os.path.join(self.dir, "latest.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump({"rev": self.rev, "url": st["url"], "title": st["title"]},
+                          f, ensure_ascii=False)
+            prev = self.states.get(self.rev - 1)
+            d = diff_states(prev, st)
+            self.states[self.rev] = st
+            self.diffs[self.rev] = d
+            # 只保留最近 60 版内存
+            for r in list(self.states):
+                if r < self.rev - 60:
+                    self.states.pop(r, None)
+                    self.diffs.pop(r, None)
+            self.cond.notify_all()
+            return st, d
+
+    def public(self, st, full=False):
+        d = {k: v for k, v in st.items() if k != "nodes" or full}
+        if not full:
+            d["node_count"] = len(st.get("nodes", []))
+            d["ref_count"] = len(st.get("refs", {}))
+            d.pop("nodes", None)
+            d.pop("links", None)
+            d.pop("images", None)
+            d.pop("meta", None)
+        return d
+
+    def command(self, cmd, ref="", text="", js="", ms="300", url="", key="Enter",
+                settle=350):
+        c = self.cdp
+        if cmd in ("goto", "open", "navigate"):
+            c.call("Page.navigate", {"url": url or text})
+            for _ in range(60):
+                if c.js("document.readyState") == "complete":
+                    break
+                time.sleep(0.1)
+            out = "NAVIGATED " + str(c.js("location.href"))
+        elif cmd == "click":
+            out = c.js(CLICK_JS.replace("__REF__", ref))
+        elif cmd == "realclick":
+            pt = c.js(RECT_JS.replace("__REF__", ref))
+            if not pt:
+                out = "NO_SUCH_REF"
+            else:
+                for t in ("mousePressed", "mouseReleased"):
+                    c.call("Input.dispatchMouseEvent", {
+                        "type": t, "x": pt["x"], "y": pt["y"],
+                        "button": "left", "clickCount": 1})
+                out = "REALCLICK (%.0f,%.0f)" % (pt["x"], pt["y"])
+        elif cmd == "type":
+            out = c.js(TYPE_JS.replace("__REF__", ref)
+                       .replace("__VAL__", json.dumps(text, ensure_ascii=False)))
+        elif cmd == "press":
+            out = c.js(PRESS_JS.replace("__REF__", ref)
+                       .replace("__KEY__", json.dumps(key)))
+        elif cmd == "eval":
+            out = "EVAL " + json.dumps(c.js(js or text, await_promise=True),
+                                       ensure_ascii=False, default=str)[:4000]
+        elif cmd == "text":
+            out = "TEXT " + str(c.js("document.body.innerText"))[:4000]
+        elif cmd == "wait":
+            time.sleep(min(int(ms or 300), 20000) / 1000.0)
+            out = "WAITED %sms" % ms
+        elif cmd == "waitfor":
+            sel = json.dumps(text)
+            for _ in range(80):
+                if c.js("!!document.querySelector(%s)" % sel):
+                    out = "FOUND " + text
+                    break
+                time.sleep(0.15)
+            else:
+                out = "TIMEOUT " + text
+        elif cmd == "scroll":
+            c.js("window.scrollBy(0, %s)" % (text or "400"))
+            out = "SCROLLED"
+        elif cmd in ("back", "forward"):
+            c.js("history.%s()" % cmd)
+            out = "HISTORY " + cmd
+        elif cmd == "cookies":
+            ck = c.call("Network.getCookies").get("cookies", [])
+            out = "COOKIES " + json.dumps(
+                [{"name": x["name"], "domain": x["domain"]} for x in ck[:40]],
+                ensure_ascii=False)
+        elif cmd == "screenshot":
+            path = os.path.join(self.dir, "shot-%d.png" % self.rev)
+            r = c.call("Page.captureScreenshot", {"format": "png"})
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(r["data"]))
+            out = "SCREENSHOT " + path
+        elif cmd in ("snapshot", "save", "refresh"):
+            out = "CAPTURE"
+        elif cmd == "help":
+            out = ("指令: goto/open <url> | snapshot | click <ref> | realclick <ref> | "
+                   "type <ref> <text> | press <ref> <key> | eval <js> | text | "
+                   "wait <ms> | waitfor <css> | scroll <px> | back | forward | "
+                   "cookies | screenshot")
+        else:
+            raise ValueError("未知指令: " + cmd)
+        settle = max(0, min(int(settle or 0), 5000))
+        if settle and cmd not in ("wait", "cookies", "screenshot", "help"):
+            wait_stable(self.cdp, settle)
+        st, d = self.capture()
+        return {"ok": True, "out": out, "rev": st["rev"], "diff": d,
+                "state": self.public(st)}
+
+    def line(self, s):
+        """兼容纯文本指令：'type e2 你好元宝'。"""
+        s = s.strip()
+        if not s:
+            raise ValueError("空指令")
+        cmd, _, arg = s.partition(" ")
+        arg = arg.strip()
+        if cmd == "type":
+            parts = arg.split(None, 1)
+            return self.command("type", ref=parts[0], text=parts[1] if len(parts) > 1 else "")
+        if cmd == "press":
+            parts = arg.split(None, 1)
+            return self.command("press", ref=parts[0], key=parts[1] if len(parts) > 1 else "Enter")
+        if cmd in ("goto", "open", "navigate"):
+            return self.command("goto", url=arg)
+        if cmd in ("click", "realclick", "snapshot", "save", "refresh", "text",
+                   "back", "forward", "cookies", "screenshot", "help"):
+            return self.command(cmd, ref=arg)
+        if cmd == "eval":
+            return self.command("eval", js=arg)
+        if cmd == "wait":
+            return self.command("wait", ms=arg or "300")
+        if cmd in ("waitfor", "scroll"):
+            return self.command(cmd, text=arg)
+        raise ValueError("未知指令: " + cmd)
+
+
+SESSIONS = {}
+SESS_LOCK = threading.Lock()
+CHROME_PORT = 9222
+
+
+def chrome_base():
+    return "http://127.0.0.1:%d" % CHROME_PORT
+
+
+def new_tab(url="about:blank"):
+    b = chrome_base()
+    try:
+        return requests.put(b + "/json/new?" + url, timeout=8).json()["webSocketDebuggerUrl"]
+    except Exception:
+        return requests.get(b + "/json/list", timeout=8).json()[0]["webSocketDebuggerUrl"]
+
+
+def get_session(name):
+    with SESS_LOCK:
+        if name in SESSIONS:
+            return SESSIONS[name]
+        s = Session(name, CDP(new_tab()))
+        SESSIONS[name] = s
+        s.capture()
+        return s
+
+
+def start_chrome(port, profile, headful):
+    exe = None
+    for n in ("google-chrome", "google-chrome-stable", "chromium",
+              "chromium-browser", "chrome"):
+        exe = shutil.which(n)
+        if exe:
+            break
+    if not exe:
+        raise RuntimeError("未找到 Chrome/Chromium")
+    args = [exe, "--remote-debugging-port=%d" % port,
+            "--user-data-dir=%s" % profile, "--no-sandbox",
+            "--disable-dev-shm-usage", "--disable-gpu", "--no-first-run",
+            "--no-default-browser-check", "--remote-allow-origins=*"]
+    if not headful:
+        args.append("--headless=new")
+    args.append("about:blank")
+    return subprocess.Popen(args, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+
+# ----------------------------------------------------------------- HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *a):
+        pass
+
+    def _send(self, obj, code=200, ctype="application/json; charset=utf-8"):
+        body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _file(self, path, ctype):
+        try:
+            with open(path, "rb") as f:
+                body = f.read()
+        except OSError:
+            self._send({"ok": False, "error": "not found"}, 404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if not n:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        p = u.path
+
+        if p in ("/", "/index.html"):
+            return self._file(os.path.join(WEB, "index.html"), "text/html; charset=utf-8")
+        if p == "/web/app.js":
+            return self._file(os.path.join(WEB, "app.js"), "application/javascript; charset=utf-8")
+        if p == "/web/style.css":
+            return self._file(os.path.join(WEB, "style.css"), "text/css; charset=utf-8")
+
+        if p == "/api/state":
+            s = get_session((q.get("session") or ["default"])[0])
+            since = int((q.get("since") or ["0"])[0])
+            full = (q.get("full") or ["0"])[0] in ("1", "true")
+            with s.lock:
+                rev = s.rev
+                if since and since < rev:
+                    diffs = [s.diffs[r] for r in range(since + 1, rev + 1) if r in s.diffs]
+                    return self._send({"ok": True, "rev": rev, "mode": "diff",
+                                       "diffs": diffs, "diff_count": len(diffs)})
+                st = s.states.get(rev)
+                return self._send({"ok": True, "rev": rev, "mode": "full",
+                                   "state": s.public(st, full=full),
+                                   "diff": s.diffs.get(rev)})
+
+        if p == "/api/archive":
+            s = get_session((q.get("session") or ["default"])[0])
+            rev = int((q.get("rev") or ["0"])[0]) or s.rev
+            path = os.path.join(s.dir, "rev-%06d.json" % rev)
+            if not os.path.exists(path):
+                return self._send({"ok": False, "error": "rev not found"}, 404)
+            with open(path, encoding="utf-8") as f:
+                return self._send(json.load(f))
+
+        if p == "/api/stream":
+            s = get_session((q.get("session") or ["default"])[0])
+            since = int((q.get("since") or ["0"])[0])
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            try:
+                with s.lock:
+                    cur = s.rev
+                if since and since < cur:
+                    with s.lock:
+                        for r in range(since + 1, cur + 1):
+                            if r in s.diffs:
+                                self.wfile.write(("data: " + json.dumps(
+                                    s.diffs[r], ensure_ascii=False) + "\n\n").encode())
+                    self.wfile.flush()
+                last = cur
+                # 主动按版本号轮询：不依赖条件变量唤醒，连续变动绝不漏推
+                while True:
+                    with s.lock:
+                        cur = s.rev
+                        pending = [s.diffs[r] for r in range(last + 1, cur + 1)
+                                   if r in s.diffs]
+                    if pending:
+                        for d in pending:
+                            self.wfile.write(("data: " + json.dumps(
+                                d, ensure_ascii=False) + "\n\n").encode())
+                        self.wfile.flush()
+                        last = cur
+                    else:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                    time.sleep(0.3)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
+
+        if p == "/api/health":
+            return self._send({"ok": True, "sessions": list(SESSIONS),
+                               "chrome": chrome_base()})
+
+        return self._send({"ok": False, "error": "unknown path"}, 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        p = u.path
+        b = self._body()
+        name = b.get("session") or "default"
+
+        try:
+            if p == "/api/open":
+                s = get_session(name)
+                r = s.command("goto", url=b.get("url", ""))
+                return self._send(r)
+
+            if p == "/api/command":
+                s = get_session(name)
+                if "line" in b or b.get("cmd") == "line":
+                    r = s.line(b.get("line") or b.get("text") or "")
+                else:
+                    r = s.command(
+                        b.get("cmd", ""), ref=b.get("ref", ""),
+                        text=b.get("text", ""), js=b.get("js", ""),
+                        ms=str(b.get("ms", "300")), url=b.get("url", ""),
+                        key=b.get("key", "Enter"), settle=b.get("settle", 350))
+                return self._send(r)
+
+            if p == "/api/line":
+                s = get_session(name)
+                return self._send(s.line(b.get("text", "")))
+
+            return self._send({"ok": False, "error": "unknown path"}, 404)
+        except Exception as e:
+            return self._send({"ok": False, "error": str(e)}, 400)
+
+
+def main():
+    global CHROME_PORT
+    ap = argparse.ArgumentParser(description="纯指令网页浏览器中转站")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--chrome-port", type=int, default=9222)
+    ap.add_argument("--profile", help="Chrome 用户目录（持久化登录态）")
+    ap.add_argument("--headful", action="store_true")
+    ap.add_argument("--no-chrome", action="store_true", help="连已启动的 Chrome")
+    a = ap.parse_args()
+
+    CHROME_PORT = a.chrome_port
+    os.makedirs(DATA, exist_ok=True)
+    proc = None
+    if not a.no_chrome:
+        profile = a.profile or os.path.join(ROOT, ".chrome-profile-%d" % CHROME_PORT)
+        proc = start_chrome(CHROME_PORT, profile, a.headful)
+    for _ in range(100):
+        try:
+            requests.get(chrome_base() + "/json/version", timeout=0.5)
+            break
+        except Exception:
+            time.sleep(0.15)
+    else:
+        raise RuntimeError("Chrome 调试端口未就绪")
+
+    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    srv.daemon_threads = True
+    print("纯指令网页浏览器中转站: http://%s:%d" % (a.host, a.port), flush=True)
+    print("API: /api/open  /api/command  /api/state  /api/stream  /api/archive", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if proc:
+            proc.terminate()
+
+
+if __name__ == "__main__":
+    main()
