@@ -65,6 +65,33 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 
 开启后 `/api/*`（除 `/api/health`）都要求 `x-session` 头，服务端拿它问一次 `whoami` RPC，通过才放行（缓存 60s）；未登录返回 401 并给出 `login` 地址。AI/脚本调用时把主站登录得到的令牌放在 `x-session`，不要放进 `Authorization`（那是网关 key）。`GET /api/whoami` 可查接入状态。
 
+## AI 接入授权（委托令牌）
+
+发布页写着「授权范围由你决定」，得真能兑现。让 AI 直接用主站 `x-session` 不行——那是账号全权，交出去就没法收窄、没法单独收回。
+
+签发**委托令牌** `x-grant`（`ibg_...`）：绑定签发账号、限定可见空间、限定 `read`/`act`、限有效期（1 天～1 年）、随时可撤销。令牌本身只是随机串，不含 uid；磁盘只存 sha256 摘要（`data/<uid>/grants.json`）。
+
+```bash
+# 人（会话令牌）签发
+curl -X POST localhost:8765/api/grants -H 'Content-Type: application/json' \
+  -d '{"action":"create","label":"我的助手","spaces":["default"],"scope":"read","days":30}'
+# → {"ok":true,"grant":{"token":"ibg_...", ...}}   token 只返回这一次
+
+# AI 调用
+curl -H 'x-grant: ibg_...' localhost:8765/api/state?full=1
+
+# 撤销
+curl -X POST localhost:8765/api/grants -H 'Content-Type: application/json' \
+  -d '{"action":"revoke","id":"g..."}'
+```
+
+| 范围 | 可用接口 |
+| --- | --- |
+| `read` | `state` / `stream` / `archive` / `health` / `whoami` |
+| `act` | 上述 + `open` / `command` / `line` |
+
+`GET /api/grants` 列本账号授权（不返回令牌与摘要）。越界 403（`read-only grant` / `space not granted`）；委托令牌不能管理授权；撤销/过期/伪造一律 401 `invalid or revoked grant`，**且不会回落成未授权的本机访问**——否则撤销等于没撤销。`/api/whoami` 会标明 `via: grant` 与范围。工作台侧栏「AI 接入授权」可直接签发、复制、撤销。
+
 ### 不同账号必须分开
 
 「共用一个浏览器」指**人和 AI** 共用，不是**不同用户**共用。隔离是三层硬约束：
@@ -228,6 +255,8 @@ SSE 需显式 chunked 否则 Python 客户端会缓冲到连接关闭；CDP 消�
 本地运行时也会挂在 `/publish`。内容含架构图、API 示例、免费部署优先级与安全边界。
 
 ## 部署选型（永久免费 / 仅邮箱或手机号 / 不绑卡）
+
+**现成部署文件**：`deploy/hf-space/` 有 Hugging Face Spaces 的 `Dockerfile` 与带 front-matter 的 `README.md`（`sdk: docker`、`app_port: 7860`），装 Chromium + 文泉驿微米黑，默认 `IB_REQUIRE_AUTH=1`、监听 `0.0.0.0`。邮箱注册后建 Docker Space（CPU Basic / Free）把文件上传即可，不需要银行卡。注意免费档 48h 无访问休眠、磁盘非持久：重启后 `data/<uid>/` 下的页面存档与授权都要重新签发。
 
 本服务要跑一个真实 Chrome，**内存是第一约束**，静态托管和纯 Serverless 都不够。
 

@@ -19,6 +19,7 @@ Chrome 上接入不可信的调用方。
 import argparse
 import base64
 import copy
+import hashlib
 import json
 import os
 import re
@@ -679,6 +680,91 @@ def identity(tok):
     return got
 
 
+# --------------------------------------------------- AI 接入授权（grant）
+#
+# 为什么不能让 AI 直接用 x-session：
+#   用户会话令牌 = 这个账号的全部权限，且服从主站的 14 天有效期。
+#   把它交给一个 agent，等于「授权」变成了「把账号交出去」，
+#   和发布页上「授权范围由你决定」是两回事。
+#
+# grant 是账号自己签发的委托凭据，只在本服务内有效：
+#   · 绑定签发账号（uid 由服务端问出来，不进令牌内容）
+#   · 限定可见空间 spaces、限定动作范围 scope(read / act)、限定到期时间
+#   · 随时可撤销，撤销只影响这一把，不碰主站账号会话
+# 存 data/<uid>/grants.json，账号之间天然隔离。
+
+ACT_PATHS = {"/api/open", "/api/command", "/api/line"}
+READ_PATHS = {"/api/state", "/api/stream", "/api/archive",
+              "/api/health", "/api/whoami"}
+GRANT_LOCK = threading.Lock()
+
+
+def grants_path(uid):
+    return os.path.join(DATA, safe_uid(uid), "grants.json")
+
+
+def grants_load(uid):
+    try:
+        with open(grants_path(uid), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, list) else []
+    except Exception:
+        return []
+
+
+def grants_save(uid, rows):
+    d = os.path.dirname(grants_path(uid))
+    os.makedirs(d, exist_ok=True)
+    with open(grants_path(uid), "w", encoding="utf-8") as f:
+        json.dump(rows, f, ensure_ascii=False, indent=2)
+
+
+def grant_new(uid, label, spaces, scope, days):
+    """签发。令牌用 secrets.token_urlsafe，绝不把 uid 编进去。"""
+    import secrets
+    rows = grants_load(uid)
+    tok = "ibg_" + secrets.token_urlsafe(24)
+    g = {"id": "g" + secrets.token_hex(4), "hash": hashlib.sha256(tok.encode()).hexdigest(),
+         "label": (label or "AI 接入")[:40], "spaces": spaces or ["*"],
+         "scope": scope if scope in ("read", "act") else "act",
+         "exp": time.time() + max(1, min(int(days or 30), 365)) * 86400,
+         "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+    rows.append(g)
+    grants_save(uid, rows)
+    return {"token": tok, **{k: v for k, v in g.items() if k != "hash"}}
+
+
+def grant_resolve(tok):
+    """校验委托令牌。返回 {uid, spaces, scope, id} 或 None。
+
+    ⚠ 要按账号查文件，所以先遍历账号目录；令牌本身只有随机串，
+      磁盘上存的是 sha256，泄露 grants.json 也不能直接拿来调用。
+    """
+    import glob
+    if not tok or not tok.startswith("ibg_"):
+        return None
+    h = hashlib.sha256(tok.encode()).hexdigest()
+    try:
+        dirs = [os.path.basename(os.path.dirname(p)) for p in
+                glob.glob(os.path.join(DATA, "*", "grants.json"))]
+    except Exception:
+        return None
+    for uid in dirs:
+        for g in grants_load(uid):
+            if g.get("hash") == h and g.get("exp", 0) > time.time():
+                return {"uid": uid, "spaces": g.get("spaces") or ["*"],
+                        "scope": g.get("scope", "act"), "id": g.get("id"),
+                        "exp": g.get("exp")}
+    return None
+
+
+def grant_public(g):
+    """列表展示：不返回 hash，另给可读状态。"""
+    return {"id": g.get("id"), "label": g.get("label"), "spaces": g.get("spaces"),
+            "scope": g.get("scope"), "exp": g.get("exp"), "created": g.get("created"),
+            "active": g.get("exp", 0) > time.time()}
+
+
 # ----------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
@@ -720,14 +806,48 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _ctx(self):
-        """当前账号上下文。uid 只从身份服务来，前端传什么都覆盖不了。"""
+        """当前账号上下文。uid 只从身份服务或委托令牌来，前端传什么都覆盖不了。"""
+        supplied = self.headers.get("x-grant")
+        g = grant_resolve(supplied)
+        if g:
+            return {"uid": g["uid"], "grant": g, "ok": True, "grant_error": False,
+                    "ident": {"ok": True, "id": g["uid"], "nick": "AI 接入",
+                              "role": None, "status": "active"}}
+        if supplied:
+            # ⚠ 显式带了委托令牌却无效（撤销/过期/伪造），绝不能回落到本机模式，
+            #   否则「撤销」等于没撤销。
+            return {"uid": None, "grant": None, "ok": False, "grant_error": True,
+                    "ident": {"ok": False, "id": None, "nick": None,
+                              "role": None, "status": None}}
         if not REQUIRE_AUTH:
-            return "local", {"ok": True, "id": "local", "nick": "本机",
-                             "role": None, "status": "active"}, True
+            return {"uid": "local", "grant": None, "ok": True, "grant_error": False,
+                    "ident": {"ok": True, "id": "local", "nick": "本机",
+                              "role": None, "status": "active"}}
         ident = identity(self.headers.get("x-session"))
-        return (safe_uid(ident["id"]) if ident["ok"] else None), ident, ident["ok"]
+        return {"uid": safe_uid(ident["id"]) if ident["ok"] else None,
+                "grant": None, "ok": ident["ok"], "grant_error": False,
+                "ident": ident}
 
-    def _need_login(self):
+    def _authorize(self, ctx, path, want):
+        """委托令牌的三道限制：动作范围、可见空间、管理接口不可用。"""
+        g = ctx["grant"]
+        if not g:
+            return True
+        if path == "/api/grants":
+            self._send({"ok": False, "error": "grant cannot manage grants"}, 403)
+            return False
+        if path in ACT_PATHS and g["scope"] != "act":
+            self._send({"ok": False, "error": "read-only grant"}, 403)
+            return False
+        if g["spaces"] != ["*"] and "*" not in g["spaces"] and want not in g["spaces"]:
+            self._send({"ok": False, "error": "space not granted"}, 403)
+            return False
+        return True
+
+    def _need_login(self, bad_grant=False):
+        if bad_grant:
+            return self._send({"ok": False,
+                               "error": "invalid or revoked grant"}, 401)
         return self._send({"ok": False, "error": "login required",
                            "login": LOGIN_PAGE}, 401)
 
@@ -735,10 +855,17 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         p = u.path
-        uid, ident, allowed = self._ctx()
-        if p.startswith("/api/") and p != "/api/health" and not allowed:
-            return self._need_login()
+        ctx = self._ctx()
+        uid, ident, allowed = ctx["uid"], ctx["ident"], ctx["ok"]
         want = (q.get("session") or ["default"])[0]
+        if p.startswith("/api/") and p != "/api/health" and not allowed:
+            return self._need_login(ctx["grant_error"])
+        if p.startswith("/api/") and allowed and not self._authorize(ctx, p, want):
+            return
+
+        if p == "/api/grants" and allowed:
+            return self._send({"ok": True, "account": uid,
+                               "grants": [grant_public(x) for x in grants_load(uid)]})
 
         if p in ("/", "/index.html"):
             return self._file(os.path.join(WEB, "index.html"), "text/html; charset=utf-8")
@@ -823,16 +950,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/health":
             mine = [k.split("/", 1)[1] for k in SESSIONS if k.startswith(uid + "/")]
+            if ctx["grant"] and "*" not in ctx["grant"]["spaces"]:
+                mine = [x for x in mine if x in ctx["grant"]["spaces"]]
             return self._send({"ok": True, "sessions": mine,
                                "chrome": chrome_base(),
                                "auth_required": REQUIRE_AUTH,
-                               "account": uid})
+                               "account": uid,
+                               "via": "grant" if ctx["grant"] else "session"})
         if p == "/api/whoami":
             return self._send({"ok": True, "auth_required": REQUIRE_AUTH,
                                "signed_in": bool(ident["ok"]),
                                "account": uid, "nick": ident.get("nick"),
                                "role": ident.get("role"),
                                "status": ident.get("status"),
+                               "via": "grant" if ctx["grant"] else "session",
+                               "grant": ({"id": ctx["grant"]["id"],
+                                          "scope": ctx["grant"]["scope"],
+                                          "spaces": ctx["grant"]["spaces"],
+                                          "exp": ctx["grant"]["exp"]}
+                                         if ctx["grant"] else None),
                                "login": LOGIN_PAGE})
 
         return self._send({"ok": False, "error": "unknown path"}, 404)
@@ -840,14 +976,34 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         p = u.path
-        uid, ident, allowed = self._ctx()
+        ctx = self._ctx()
+        uid, allowed = ctx["uid"], ctx["ok"]
         if p.startswith("/api/") and not allowed:
-            return self._need_login()
+            return self._need_login(ctx["grant_error"])
         b = self._body()
         name = (b.get("session")
                 or (parse_qs(u.query).get("session") or ["default"])[0])
+        if p.startswith("/api/") and allowed and not self._authorize(ctx, p, name):
+            return
 
         try:
+            if p == "/api/grants" and allowed:
+                with GRANT_LOCK:
+                    if b.get("action") == "revoke":
+                        rows = grants_load(uid)
+                        left = [x for x in rows if x.get("id") != b.get("id")]
+                        grants_save(uid, left)
+                        return self._send({"ok": True, "revoked": len(rows) - len(left)})
+                    if b.get("action") == "create":
+                        spaces = b.get("spaces") or ["*"]
+                        if isinstance(spaces, str):
+                            spaces = [spaces]
+                        g = grant_new(uid, b.get("label"),
+                                      [safe_name(x) for x in spaces] or ["*"],
+                                      b.get("scope"), b.get("days"))
+                        return self._send({"ok": True, "grant": g})
+                return self._send({"ok": False, "error": "unknown action"}, 400)
+
             if p == "/api/open":
                 s = get_session(uid, name)
                 r = s.command("goto", url=b.get("url", ""))

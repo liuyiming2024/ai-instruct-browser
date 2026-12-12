@@ -49,7 +49,7 @@ footer{border-top:1px solid var(--line);padding:26px 0;color:var(--muted);font-s
 </div></header>
 
 <div class="toc"><div class="wrap">
-  <a href="#run">启动</a><a href="#account">账号系统</a><a href="#api">API 使用方法</a><a href="#commands">指令集</a>
+  <a href="#run">启动</a><a href="#account">账号系统</a><a href="#grant">AI 接入授权</a><a href="#api">API 使用方法</a><a href="#commands">指令集</a>
   <a href="#archive">存档格式</a><a href="#verify">验收</a><a href="#deploy">部署</a><a href="#safety">安全边界</a>
 </div></div>
 
@@ -97,6 +97,36 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...</code
   <p>前端把令牌放进 <code>x-session</code> 头。因 <code>EventSource</code> 不能自定义头，变更流改用 <code>fetch</code> 读流；返回 401 时工作台提示前往统一登录页。</p>
   <div class="note"><b>边界</b>：发布页与主站同源时能直接显示账号；浏览器服务若部署在别的域名，前端与它不同源，需由调用方自持令牌并通过 <code>x-session</code> 交给 API。闸门只做身份校验，不做跨项目权限判定；细粒度权限仍由各项目服务端的 <code>acl_require</code> 负责。</div>
 
+  <h2 id="grant">AI 接入授权</h2>
+  <p class="lead">把浏览器交给 AI，不等于把账号交出去。签一张范围由你定的委托令牌即可。</p>
+  <p>主站的 <code>x-session</code> 是账号会话令牌，代表这个账号的全部权限；直接交给 agent 就没法收回、没收窄。共览提供 <b>委托令牌</b> <code>x-grant</code>：</p>
+  <ul>
+    <li>绑定签发账号，令牌本身只是一串随机数（<code>ibg_...</code>），不含 uid；磁盘上只存 sha256 摘要。</li>
+    <li>可限定<b>可见空间</b>、<b>动作范围</b>（<code>read</code> 只读 / <code>act</code> 可操作）、<b>有效期</b>（1 天～1 年）。</li>
+    <li>随时可撤销，只影响这一把，不碰主站账号会话。</li>
+    <li>委托令牌不能签发或查看别的授权；过期/撤销/伪造一律 401，且不会回落成未授权的本机访问。</li>
+  </ul>
+
+  <h3>在工作台签发</h3>
+  <p>侧栏「AI 接入授权」：填用途、选空间、选只读或可操作、选有效期 → <code>生成接入令牌</code>。令牌<b>只显示这一次</b>，复制给 AI；列表里可随时撤销。</p>
+
+  <h3>API</h3>
+  <pre><code>GET  /api/grants                     # 本账号的授权列表（不含令牌与摘要）
+POST /api/grants {"action":"create","label":"我的助手",
+       "spaces":["default"],"scope":"read","days":30}   # 返回 token，仅此一次
+POST /api/grants {"action":"revoke","id":"g..."}        # 撤销</code></pre>
+  <p>AI 调用时把令牌放在 <code>x-grant</code> 头；服务端按令牌问出归属账号，<b>不接受调用方自报账号</b>。</p>
+  <pre><code>curl -H 'x-grant: ibg_...' https://&lt;服务&gt;/api/state?full=1
+curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
+  -d '{"line":"click e1"}' https://&lt;服务&gt;/api/command</code></pre>
+  <table>
+    <tr><th>授权范围</th><th>可用接口</th></tr>
+    <tr><td><code>read</code></td><td><code>/api/state</code> <code>/api/stream</code> <code>/api/archive</code> <code>/api/health</code> <code>/api/whoami</code></td></tr>
+    <tr><td><code>act</code></td><td>上述全部 + <code>/api/open</code> <code>/api/command</code> <code>/api/line</code></td></tr>
+  </table>
+  <p>越界返回 403（<code>read-only grant</code> / <code>space not granted</code>），撤销后返回 401 <code>invalid or revoked grant</code>。<code>/api/whoami</code> 会标明 <code>via: grant</code> 及当前授权范围。</p>
+  <div class="note"><b>部署提示</b>：授权存于 <code>data/&lt;uid&gt;/grants.json</code>。免费主机若磁盘非持久（如 HF Spaces 免费档），重启后授权与页面存档都会丢，需要重新签发。</div>
+
   <h2 id="api">API 使用方法</h2>
   <table>
     <tr><th>方法</th><th>路径</th><th>作用</th></tr>
@@ -107,8 +137,10 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...</code
     <tr><td>GET</td><td><code>/api/stream?since=N</code></td><td>SSE 实时变更流（显式 chunked，Python 客户端也能逐条收）</td></tr>
     <tr><td>GET</td><td><code>/api/archive?rev=N</code></td><td>任一版本完整存档 JSON（含 HTML）</td></tr>
     <tr><td>GET</td><td><code>/api/whoami</code></td><td>当前账号接入状态（见<a href="#account">账号系统</a>）</td></tr>
+    <tr><td>GET / POST</td><td><code>/api/grants</code></td><td>AI 接入授权列表 / 签发 / 撤销（见<a href="#grant">AI 接入授权</a>）</td></tr>
     <tr><td>GET</td><td><code>/api/health</code></td><td>会话列表与闸门状态</td></tr>
   </table>
+  <p>凭据两种：<code>x-session</code> 是主站账号会话（全权，人用）；<code>x-grant</code> 是委托令牌（限范围，给 AI 用）。两者由服务端判定归属，前端传的 <code>session</code> 只是自己名下的空间名。</p>
 
   <h3>两种写法等价</h3>
   <pre><code># 结构化
@@ -168,6 +200,7 @@ python3 verify_all.py     # 端口随机，不依赖外部服务
     <tr><td>3</td><td>三丰云免费云服</td><td>手机号 + 实名 · 每 5 天手动续期</td></tr>
     <tr><td>4</td><td>Serv00</td><td>邮箱审核 · 512MB、90 天保号、TOS 禁代理/VPN</td></tr>
   </table>
+  <p><b>现成部署文件</b>：<code>deploy/hf-space/</code> 里有 Hugging Face Spaces 的 <code>Dockerfile</code> 与带 front-matter 的 <code>README.md</code>，邮箱注册即可用 CPU Basic 免费档（2 vCPU / 16GB），监听 7860。上传前把 <code>IB_REQUIRE_AUTH</code> 保持为 1。</p>
   <p>Supabase 适合放存档元数据、鉴权与 Realtime 广播，不能跑 Chrome 进程；Cloudflare Workers Browser Rendering 免费档每天仅 10 分钟浏览器时长，只够验证链路。国内主机绑自定义域名需按当地要求备案。</p>
 
   <h2 id="safety">安全边界</h2>

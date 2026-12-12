@@ -143,6 +143,35 @@ check('会话名做路径清洗，防目录穿越',
       and not os.path.exists(os.path.join(os.path.dirname(APP), 'evil')),
       h3['sessions'])
 
+# ---- AI 接入授权：委托令牌不等于账号会话 ----
+g = requests.post(B+'/api/grants', json={'action':'create','label':'验收助手',
+                     'spaces':['default'],'scope':'read','days':7}, timeout=15).json()
+tok = g.get('grant', {}).get('token')
+check('可签发带范围的 AI 接入令牌', bool(tok) and tok.startswith('ibg_'), str(g)[:160])
+GH = {'x-grant': tok}
+check('只读授权可读存档', requests.get(B+'/api/state',headers=GH,timeout=10).status_code==200)
+r = requests.post(B+'/api/command',headers=GH,json={'line':'snapshot'},timeout=15)
+check('只读授权禁止操作', r.status_code==403 and 'read-only' in r.json().get('error',''), r.text[:120])
+r = requests.get(B+'/api/state?session=space2',headers=GH,timeout=10)
+check('授权限定空间，越界被拒', r.status_code==403 and 'space' in r.json().get('error',''), r.text[:120])
+check('授权令牌不能管理授权', requests.get(B+'/api/grants',headers=GH,timeout=10).status_code==403)
+wi = requests.get(B+'/api/whoami',headers=GH,timeout=10).json()
+check('whoami 标明是委托接入', wi.get('via')=='grant' and wi.get('grant',{}).get('scope')=='read')
+check('授权列表不泄露令牌摘要',
+      all('hash' not in x and 'token' not in x for x in
+          requests.get(B+'/api/grants',timeout=10).json()['grants']))
+requests.post(B+'/api/grants', json={'action':'revoke','id':g['grant']['id']}, timeout=10)
+r = requests.get(B+'/api/state',headers=GH,timeout=10)
+check('撤销立即生效，且不得回落本机模式',
+      r.status_code==401 and 'revoked' in r.json().get('error',''), r.text[:120])
+check('伪造令牌被拒', requests.get(B+'/api/state',headers={'x-grant':'ibg_fake'},timeout=10).status_code==401)
+# 可操作授权
+g2 = requests.post(B+'/api/grants', json={'action':'create','label':'操作助手',
+                     'spaces':['*'],'scope':'act','days':1}, timeout=15).json()['grant']
+r = requests.post(B+'/api/command',headers={'x-grant':g2['token']},
+                  json={'line':'snapshot'},timeout=30)
+check('可操作授权允许下发指令', r.status_code==200 and r.json().get('ok'), r.text[:120])
+
 # ---------- 4. 真浏览器驱动「用户侧网页」 ----------
 base_rev = requests.get(B+'/api/state',timeout=10).json()['rev']
 with sync_playwright() as p:
@@ -158,6 +187,11 @@ with sync_playwright() as p:
           pg.locator('#acct').count() == 1 and pg.locator('#space').count() == 1
           and len(pg.locator('#acct').inner_text().strip()) > 0,
           pg.locator('#acct').inner_text())
+    pg.wait_for_function("() => document.querySelector('#grantInfo')?.textContent !== '由你决定范围'", timeout=15000)
+    check('工作台可管理 AI 接入授权',
+          pg.locator('#gNew').count() == 1 and pg.locator('#gScope').count() == 1
+          and pg.locator('.grow').count() >= 1,
+          pg.locator('#grantInfo').inner_text())
     check('本地模拟视图默认展示', pg.locator('#mirrorWrap').is_visible())
     pg.wait_for_function("() => document.querySelector('#mirror')?.srcdoc?.length > 200", timeout=15000)
     srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")

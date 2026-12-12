@@ -357,7 +357,79 @@ function initAccount() {
   };
 }
 
+/* ---------------- AI 接入授权 ----------------
+ * 签发的是委托令牌，不是主站账号会话：可限空间、限只读、限期限、随时撤销。 */
+function loadGrants() {
+  return req('/api/grants').then(r => r.json()).then(d => {
+    const box = $('#grantList');
+    const rows = (d.grants || []).slice().reverse();
+    box.innerHTML = '';
+    if (!rows.length) { box.textContent = '尚未授权任何 AI 接入。'; return; }
+    rows.forEach(g => {
+      const row = document.createElement('div');
+      row.className = 'grow' + (g.active ? '' : ' off');
+      const l = document.createElement('span');
+      l.className = 'gl'; l.textContent = g.label || g.id;
+      const m = document.createElement('span');
+      m.className = 'gm';
+      m.textContent = (g.scope === 'read' ? '只读' : '可操作') + ' · ' +
+        ((g.spaces || []).join(',') || '*') + ' · ' +
+        new Date(g.exp * 1000).toLocaleDateString() + (g.active ? '' : ' 已过期');
+      const btn = document.createElement('button');
+      btn.textContent = '撤销';
+      btn.onclick = () => req('/api/grants', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({action:'revoke', id:g.id})
+      }).then(r => r.json()).then(loadGrants);
+      row.append(l, m, btn);
+      box.appendChild(row);
+    });
+    $('#grantInfo').textContent = rows.filter(x => x.active).length + ' 个有效授权';
+  }).catch(() => {});
+}
+
+function initGrants() {
+  const sp = $('#gSpace');
+  sp.innerHTML = '';
+  const cur = document.createElement('option');
+  cur.value = SESSION; cur.textContent = '仅「' + SESSION + '」';
+  sp.appendChild(cur);
+  const all = document.createElement('option');
+  all.value = '*'; all.textContent = '全部空间';
+  sp.appendChild(all);
+
+  $('#gNew').onclick = () => {
+    req('/api/grants', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        action:'create', label:$('#gLabel').value.trim(),
+        spaces:[$('#gSpace').value], scope:$('#gScope').value,
+        days:Number($('#gDays').value)
+      })
+    }).then(r => r.json()).then(d => {
+      if (!d.ok) { $('#grantOut').hidden = false; $('#grantOut').textContent = 'ERROR ' + d.error; return; }
+      const tok = d.grant.token;
+      const out = $('#grantOut');
+      out.hidden = false;
+      out.textContent = '接入令牌（只显示这一次，请复制给 AI）：\n' + tok +
+        '\n\nAI 调用时在请求头带：x-grant: ' + tok +
+        '\n范围：' + (d.grant.scope === 'read' ? '只读' : '可操作') +
+        ' · 空间 ' + d.grant.spaces.join(',') +
+        ' · 有效期至 ' + new Date(d.grant.exp * 1000).toLocaleString();
+      const cp = document.createElement('button');
+      cp.textContent = '复制令牌';
+      cp.onclick = () => { navigator.clipboard.writeText(tok); cp.textContent = '已复制'; };
+      out.appendChild(document.createElement('br'));
+      out.appendChild(cp);
+      $('#gLabel').value = '';
+      loadGrants();
+    });
+  };
+  loadGrants();
+}
+
 initAccount();
+initGrants();
 loadFull().then(connectStream).catch(e => {
   const m = String(e && e.message || e);
   if (m.startsWith('NEED_LOGIN:')) {
