@@ -65,6 +65,41 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 
 开启后 `/api/*`（除 `/api/health`）都要求 `x-session` 头，服务端拿它问一次 `whoami` RPC，通过才放行（缓存 60s）；未登录返回 401 并给出 `login` 地址。AI/脚本调用时把主站登录得到的令牌放在 `x-session`，不要放进 `Authorization`（那是网关 key）。`GET /api/whoami` 可查接入状态。
 
+## AI 直接接入（MCP）
+
+「方便所有 AI 使用一个浏览器」不能只停在「有一套 HTTP API」。`mcp_server.py` 是零额外依赖的 **stdio MCP server**（JSON-RPC 2.0），把指令 API 包成标准 tools，任何支持 stdio MCP 的客户端加几行配置就能连：
+
+```json
+{
+  "mcpServers": {
+    "gonglan": {
+      "command": "python3",
+      "args": ["/绝对路径/mcp_server.py"],
+      "env": {
+        "IB_ENDPOINT": "https://<Space>.hf.space",
+        "IB_GRANT": "ibg_...",
+        "IB_SESSION": "default"
+      }
+    }
+  }
+}
+```
+
+`docs/connect.html`（发布页子页「连接 AI」）可填地址与令牌直接生成并复制这段配置，全程只在本页浏览器内完成。
+
+| 工具 | 作用 |
+| --- | --- |
+| `ib_open` | 打开网址 |
+| `ib_snapshot` | 精简快照：版本、正文、可交互元素及文案与 `ref` 编号（**AI 每次动手前先调**） |
+| `ib_line` | 下发任意一行指令 |
+| `ib_click` / `ib_type` | 按 `ref` 点击 / 输入 |
+| `ib_state` / `ib_archive` | 增量变动 / 完整存档 |
+| `ib_whoami` | 当前接入方式与授权范围 |
+
+只做协议转换：不复制浏览器逻辑、不复制账号逻辑、不落存档；归属与范围全由服务端按 `x-grant` 判定。401/403 会翻成 AI 看得懂的提示（令牌被撤销、只读授权不能操作等）。`ib_snapshot` 会把 `nodes` 里的按钮文字补进 `interactive`，否则 AI 只看到 `e1 button` 根本不知道能点什么。
+
+> `mcp_server.py` 跑在 **AI 所在的机器**，不进服务镜像；环境变量 `IB_ENDPOINT` 指向服务实例，`IB_GRANT` 是账号签发的委托令牌。
+
 ## AI 接入授权（委托令牌）
 
 发布页写着「授权范围由你决定」，得真能兑现。让 AI 直接用主站 `x-session` 不行——那是账号全权，交出去就没法收窄、没法单独收回。

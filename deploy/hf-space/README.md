@@ -46,3 +46,5 @@ pinned: false
 ```bash
 curl -H 'x-grant: ibg_...' https://<Space>/api/state
 ```
+
+AI 客户端更推荐用仓库根目录的 `mcp_server.py`（stdio MCP，零额外依赖），它跑在 **AI 所在的机器**，不在本镜像里；把 `IB_ENDPOINT` 指向本 Space、`IB_GRANT` 填委托令牌即可。生成配置可用发布页的「连接 AI」子页。

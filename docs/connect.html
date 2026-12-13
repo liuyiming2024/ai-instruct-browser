@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>连接 AI · 共览</title>
+<meta name="description" content="把共览接到你的 AI 里：生成接入配置，复制粘贴即可。">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152031;--muted:#5c687a;--line:#e5eaf1;--brand:#1f4d8f;--soft:#f6f8fb;--code:#0f1724}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.8 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:860px;margin:0 auto;padding:0 28px}
+header{border-bottom:1px solid var(--line)}
+.hd{max-width:860px;margin:auto;padding:16px 28px;display:flex;align-items:center;gap:20px}
+.brand{font-size:20px;font-weight:700;letter-spacing:2px}.hd .back{margin-left:auto;font-size:14px;color:var(--muted)}
+main{padding:56px 0 80px}
+h1{font-size:32px;font-weight:600;margin:0 0 10px}
+.sub{color:var(--muted);margin:0 0 40px}
+h2{font-size:21px;font-weight:600;margin:48px 0 14px;padding-top:14px;border-top:1px solid var(--line)}
+p{color:var(--muted);margin:0 0 14px}p.lead{color:var(--ink)}
+.n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--brand);color:#fff;font-size:13px;margin-right:8px}
+label{display:block;font-size:13px;color:var(--muted);margin:14px 0 5px}
+input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:6px;font:inherit;font-size:14px;color:var(--ink);outline:none}
+input:focus{border-color:var(--brand)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.btn{display:inline-block;padding:10px 24px;border:0;border-radius:6px;background:var(--brand);color:#fff;font-size:14px;font-weight:500;cursor:pointer}
+.btn:hover{background:#163d73;color:#fff;text-decoration:none}
+.btn.line{background:transparent;color:var(--brand);border:1px solid var(--brand)}
+pre{background:var(--code);color:#dbe6f5;border-radius:8px;padding:18px 20px;overflow:auto;font:12.5px/1.85 ui-monospace,SFMono-Regular,Menlo,Consolas,"WenQuanYi Micro Hei",monospace;margin:14px 0 0;white-space:pre-wrap;word-break:break-all}
+.note{background:#f7f4ec;border:1px solid #e8dcbd;border-radius:8px;padding:16px 20px;font-size:14px;color:#6b5a35;margin:22px 0 0}
+.note b{color:#8a6d20}
+ul{color:var(--muted);padding-left:22px}li{margin:6px 0}
+footer{border-top:1px solid var(--line);padding:26px 0;color:var(--muted);font-size:13px}
+@media(max-width:680px){.wrap,.hd{padding-left:20px;padding-right:20px}main{padding:36px 0 56px}.row{grid-template-columns:1fr}h1{font-size:26px}}
+</style>
+</head>
+<body>
+
+<header><div class="hd"><div class="brand">共览</div><span style="color:var(--muted);font-size:14px">连接 AI</span>
+<a class="back" href="index.html">← 返回首页</a></div></header>
+
+<main><div class="wrap">
+  <h1>把共览接到你的 AI 里</h1>
+  <p class="sub">生成一段配置，粘进你的 AI 客户端。之后它就能看见你看见的页面，并在你允许的范围内代你操作。</p>
+
+  <h2><span class="n">1</span>先拿到接入令牌</h2>
+  <p>打开共览工作台，在侧栏「AI 接入授权」里生成一张令牌：可指定它能看哪个空间、只能看还是能操作、能用多久。<b>令牌只显示一次</b>，复制下来；不想要了，随时回去撤销。</p>
+
+  <h2><span class="n">2</span>填两项，生成配置</h2>
+  <label for="endpoint">共览服务地址</label>
+  <input id="endpoint" placeholder="https://你的用户名-空间名.hf.space" value="http://127.0.0.1:8765">
+  <div class="row">
+    <div><label for="grant">接入令牌（ibg_ 开头）</label><input id="grant" placeholder="ibg_..."></div>
+    <div><label for="space">空间名</label><input id="space" value="default"></div>
+  </div>
+  <label for="script" style="margin-top:14px">mcp_server.py 在你电脑上的路径</label>
+  <input id="script" value="mcp_server.py">
+  <p style="margin:16px 0 0"><button class="btn" id="gen">生成配置</button> <button class="btn line" id="copy">复制配置</button></p>
+  <pre id="out">{
+  "mcpServers": {
+    "gonglan": {
+      "command": "python3",
+      "args": ["mcp_server.py"],
+      "env": {
+        "IB_ENDPOINT": "http://127.0.0.1:8765",
+        "IB_GRANT": "把接入令牌填在上面",
+        "IB_SESSION": "default"
+      }
+    }
+  }
+}</pre>
+  <p style="font-size:13px;margin-top:12px">把这段放进 AI 客户端的 MCP 配置里（Claude Code、Cursor、Codex 类都认这个格式）。<code>mcp_server.py</code> 在源码仓库根目录，只依赖 <code>requests</code>。</p>
+
+  <h2><span class="n">3</span>接上之后它能做什么</h2>
+  <ul>
+    <li>读当前页面：标题、正文、可点的元素和它们的编号</li>
+    <li>打开网址、点击、输入、翻页、等待</li>
+    <li>看每一次变动，也能取回某一版的完整页面存档</li>
+  </ul>
+  <p>每一步都在真实浏览器里执行，结果同步回页面，你随时可以继续自己操作。它拿到的是<b>委托令牌</b>，不是你的账号密码；越界的操作会被拒绝，撤销后立刻失效。</p>
+
+  <div class="note"><b>提示</b><br>共览服务还没上线时，地址和令牌可以先留空，配置照样能生成，等主机起来再填。接入页不会上传或保存你填的任何内容，生成只在本页浏览器里完成。</div>
+</div></main>
+
+<footer><div class="wrap">© 2026 共览 · <a href="index.html">首页</a> · <a href="manual.html">使用手册</a> · <a href="https://github.com/liuyiming2024/ai-instruct-browser">GitHub</a></div></footer>
+
+<script>
+(function () {
+  var $ = function (s) { return document.querySelector(s); };
+  function build() {
+    var cfg = {
+      mcpServers: {
+        gonglan: {
+          command: 'python3',
+          args: [$('#script').value.trim() || 'mcp_server.py'],
+          env: {
+            IB_ENDPOINT: $('#endpoint').value.trim() || 'http://127.0.0.1:8765',
+            IB_GRANT: $('#grant').value.trim() || '把接入令牌填在上面',
+            IB_SESSION: $('#space').value.trim() || 'default'
+          }
+        }
+      }
+    };
+    $('#out').textContent = JSON.stringify(cfg, null, 2);
+    return $('#out').textContent;
+  }
+  $('#gen').onclick = function () { build(); this.textContent = '已生成'; };
+  $('#copy').onclick = function () {
+    var t = build();
+    if (navigator.clipboard) navigator.clipboard.writeText(t);
+    this.textContent = '已复制';
+  };
+  ['endpoint','grant','space','script'].forEach(function (id) {
+    $('#'+id).oninput = function () { $('#gen').textContent = '生成配置'; $('#copy').textContent = '复制配置'; };
+  });
+})();
+</script>
+</body>
+</html>

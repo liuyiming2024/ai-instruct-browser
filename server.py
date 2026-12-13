@@ -879,6 +879,9 @@ class Handler(BaseHTTPRequestHandler):
         if p in ("/manual", "/manual.html", "/docs/manual.html"):
             return self._file(os.path.join(ROOT, "docs", "manual.html"),
                               "text/html; charset=utf-8")
+        if p in ("/connect", "/connect.html", "/docs/connect.html"):
+            return self._file(os.path.join(ROOT, "docs", "connect.html"),
+                              "text/html; charset=utf-8")
 
         if p == "/api/state":
             s = get_session(uid, want)

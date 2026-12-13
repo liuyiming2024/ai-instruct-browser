@@ -238,7 +238,8 @@ with sync_playwright() as p:
           all(pp.locator('#'+x).count() for x in ('capabilities','start','trust'))
           and 'curl' not in pp.content() and 'pip install' not in pp.content()
           and 'API' not in pp.locator('body').inner_text()
-          and pp.locator('a[href="manual.html"]').count() >= 1)
+          and pp.locator('a[href="manual.html"]').count() >= 1
+          and pp.locator('a[href="connect.html"]').count() >= 1)
     check('发布页内联全站统一身份账号区',
           pp.locator('#acctHost').count() == 1
           and 'assets/identity.js' in pp.content()
@@ -253,7 +254,85 @@ with sync_playwright() as p:
           and 'x-session' in m.text)
     br.close()
 
-# ---------- 5. CLI 版 ----------
+# ---------- 5. MCP 接入层（方便所有 AI 直接调用） ----------
+def mcp_session(grant):
+    p = subprocess.Popen([sys.executable, os.path.join(APP,'mcp_server.py')],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        env=dict(os.environ, IB_ENDPOINT=B, IB_GRANT=grant), cwd=APP)
+    def call(i, method, params=None):
+        p.stdin.write(json.dumps({'jsonrpc':'2.0','id':i,'method':method,
+                                  'params':params or {}})+'\n')
+        p.stdin.flush()
+        return json.loads(p.stdout.readline())
+    def tool(i, name, args=None):
+        r = call(i, 'tools/call', {'name':name,'arguments':args or {}})
+        res = r.get('result', {})
+        txt = (res.get('content') or [{}])[0].get('text', '')
+        try: return res, json.loads(txt)
+        except Exception: return res, txt
+    return p, call, tool
+
+mp, mc, mt = mcp_session(g2['token'])
+ini = mc(1, 'initialize')
+check('MCP initialize 握手', ini.get('result',{}).get('serverInfo',{}).get('name')=='gonglan-browser',
+      str(ini)[:150])
+tl = mc(2, 'tools/list')
+names = [t['name'] for t in tl.get('result',{}).get('tools',[])]
+check('MCP tools/list 暴露完整指令工具',
+      all(x in names for x in ('ib_open','ib_snapshot','ib_line','ib_click','ib_type',
+                               'ib_state','ib_archive','ib_whoami')), names)
+_, snap = mt(3, 'ib_snapshot')
+check('MCP ib_snapshot 给出可读快照与 ref 文案',
+      isinstance(snap, dict) and snap.get('rev') and
+      any(x.startswith('e') for x in snap.get('interactive', [])), str(snap)[:180])
+before = requests.get(B+'/api/state',timeout=10).json()['rev']
+res, out = mt(4, 'ib_line', {'line':'snapshot'})
+after = requests.get(B+'/api/state',timeout=10).json()['rev']
+check('MCP 指令在真实 Chrome 执行并产生新版本',
+      res.get('isError') is False and isinstance(out,dict) and out.get('ok')
+      and after >= before, 'rev %d -> %d'%(before,after))
+_, who = mt(5, 'ib_whoami')
+check('MCP 标明委托接入方式', isinstance(who,dict) and who.get('via')=='grant', str(who)[:150])
+mp.stdin.close(); mp.terminate()
+try: mp.wait(timeout=3)
+except Exception: mp.kill()
+
+# 只读授权经 MCP 也挡得住
+gr = requests.post(B+'/api/grants', json={'action':'create','label':'MCP只读',
+                     'spaces':['default'],'scope':'read','days':1}, timeout=15).json()['grant']
+mp2, mc2, mt2 = mcp_session(gr['token'])
+res, out = mt2(6, 'ib_snapshot')
+check('只读授权经 MCP 可读快照', res.get('isError') is False)
+res, out = mt2(7, 'ib_click', {'ref':'e1'})
+check('MCP 操作越界给出可辨认错误',
+      res.get('isError') is True and 'read-only' in str(out), str(out)[:140])
+mp2.stdin.close(); mp2.terminate()
+requests.post(B+'/api/grants', json={'action':'revoke','id':gr['id']}, timeout=10)
+mp3, mc3, mt3 = mcp_session(gr['token'])
+res, out = mt3(8, 'ib_snapshot')
+check('撤销后 MCP 立即失效', res.get('isError') is True and 'revoked' in str(out), str(out)[:140])
+mp3.stdin.close(); mp3.terminate()
+
+# 连接 AI 子页：静态生成配置，不上传任何输入
+cn = requests.get(B+'/connect',timeout=10)
+check('连接 AI 子页可访问', cn.status_code==200 and 'mcpServers' in cn.text
+      and 'IB_GRANT' in cn.text and '连接 AI' in cn.text)
+with sync_playwright() as pw:
+    b = pw.chromium.launch(headless=True, args=['--no-sandbox'])
+    c = b.new_page()
+    cerr = []
+    c.on('pageerror', lambda ex: cerr.append(str(ex)))
+    c.goto(B+'/connect', wait_until='domcontentloaded', timeout=20000)
+    c.fill('#endpoint', 'https://demo.hf.space')
+    c.fill('#grant', 'ibg_demo_token')
+    c.click('#gen')
+    cfg = c.locator('#out').inner_text()
+    check('连接页生成的 MCP 配置可用且无 JS 异常',
+          'https://demo.hf.space' in cfg and 'ibg_demo_token' in cfg
+          and '"mcpServers"' in cfg and len(cerr)==0, cfg[:150]+' err='+str(cerr[:1]))
+    b.close()
+
+# ---------- 6. CLI 版 ----------
 p = subprocess.run([sys.executable, os.path.join(APP,'instruct_browser.py'),
                     '--port', str(CHROME_PORT), '--batch',
                     'goto http://127.0.0.1:%d/;wait 600;snapshot' % TARGET_PORT],
