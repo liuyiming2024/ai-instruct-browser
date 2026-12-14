@@ -313,6 +313,17 @@ res, out = mt3(8, 'ib_snapshot')
 check('撤销后 MCP 立即失效', res.get('isError') is True and 'revoked' in str(out), str(out)[:140])
 mp3.stdin.close(); mp3.terminate()
 
+# 坏参数健壮性：一条畸形调用不能杀死长驻 MCP 进程（否则 AI 从此断连）
+mp4, mc4, mt4 = mcp_session(g2['token'])
+mc4(1, 'initialize')
+res_bad, out_bad = mt4(9, 'ib_state', {'since': 'not-a-number'})
+check('MCP 非法数字参数不致命', isinstance(out_bad, (dict, str)), str(out_bad)[:120])
+res_after = mc4(10, 'tools/list')
+check('MCP 坏参数后进程仍存活可继续服务',
+      len(res_after.get('result', {}).get('tools', [])) >= 8,
+      str(res_after)[:120])
+mp4.stdin.close(); mp4.terminate()
+
 # 连接 AI 子页：静态生成配置，不上传任何输入
 cn = requests.get(B+'/connect',timeout=10)
 check('连接 AI 子页可访问', cn.status_code==200 and 'mcpServers' in cn.text

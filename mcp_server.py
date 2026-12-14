@@ -69,6 +69,18 @@ def api(method, path, **kw):
         return False, "连不上共览服务 %s：%s" % (ENDPOINT, e)
 
 
+def to_int(v, default=0):
+    """把 AI 传来的数字参数收口：非法值回退默认，绝不抛异常。
+
+    MCP 是长驻 stdio 进程，一条坏参数（如 since="abc"、rev=null）若让
+    int() 抛异常且没人接，整个工具会退出，AI 客户端从此失去连接。
+    """
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 def compact(d, limit=12000):
     """存档可能很大，给模型看的文本要收口。"""
     t = json.dumps(d, ensure_ascii=False, indent=2)
@@ -167,7 +179,7 @@ def call_tool(name, args):
                     json={"session": SPACE,
                           "line": "type %s %s" % (args.get("ref", ""), args.get("text", ""))})
     elif name == "ib_state":
-        since = int(args.get("since") or 0)
+        since = to_int(args.get("since"), 0)
         p = {"session": SPACE}
         if since:
             p["since"] = since
@@ -176,8 +188,9 @@ def call_tool(name, args):
         ok, d = api("GET", "/api/state", params=p)
     elif name == "ib_archive":
         p = {"session": SPACE}
-        if args.get("rev"):
-            p["rev"] = args["rev"]
+        rev = to_int(args.get("rev"), 0)
+        if rev:
+            p["rev"] = rev
         ok, d = api("GET", "/api/archive", params=p)
     elif name == "ib_whoami":
         ok, d = api("GET", "/api/whoami")
@@ -209,7 +222,14 @@ def handle(msg):
         return ok({"tools": TOOLS})
     if method == "tools/call":
         p = msg.get("params") or {}
-        return ok(call_tool(p.get("name", ""), p.get("arguments") or {}))
+        try:
+            result = call_tool(p.get("name", ""), p.get("arguments") or {})
+        except Exception as e:
+            # 单个工具的异常只回这一条，绝不能让长驻进程退出。
+            return ok({"content": [{"type": "text",
+                                    "text": "工具执行失败: %s" % e}],
+                       "isError": True})
+        return ok(result)
     return {"jsonrpc": "2.0", "id": mid,
             "error": {"code": -32601, "message": "Method not found: " + method}}
 
@@ -223,7 +243,13 @@ def main():
             msg = json.loads(line)
         except Exception:
             continue
-        out = handle(msg)
+        try:
+            out = handle(msg)
+        except Exception as e:
+            # 兜底：即便 handle 自身抛错（畸形 params 等），也按 JSON-RPC 规范
+            # 回一条 error，保持进程存活，后续请求照常服务。
+            out = {"jsonrpc": "2.0", "id": msg.get("id"),
+                   "error": {"code": -32603, "message": "内部错误: %s" % e}}
         if out is not None:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()
