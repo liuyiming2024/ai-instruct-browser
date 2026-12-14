@@ -20,7 +20,7 @@ jobs:
   e2e:
     name: 端到端验收
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,9 +29,28 @@ jobs:
       - name: 安装依赖
         run: pip install -r requirements.txt playwright
       - name: 运行验收并写回作业摘要
-        run: python3 verify_all.py
+        run: |
+          set -o pipefail
+          python3 verify_all.py 2>&1 | tee verify_out.log
       # 结果已由 verify_all.py 写入 $GITHUB_STEP_SUMMARY；
       # 退出码非 0 会让本 job 失败，从而阻断 deploy job。
+      - name: 失败时输出诊断
+        if: failure()
+        run: |
+          echo "===== verify_out.log ====="
+          tail -120 verify_out.log || true
+          echo "===== verify_server.log ====="
+          tail -120 verify_server.log || true
+          echo "===== 失败断言 ====="
+          grep '^FAIL' verify_out.log || true
+      - name: 上传验收产物（便于下轮读日志）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-logs
+          path: |
+            verify_out.log
+            verify_server.log
 
   deploy:
     name: 部署发布页

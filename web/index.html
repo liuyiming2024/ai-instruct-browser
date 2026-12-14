@@ -26,8 +26,10 @@
       <span class="tabs">
         <button class="tab active" data-view="mirror">本地模拟</button>
         <button class="tab" data-view="tree">结构树</button>
+        <button class="tab" data-view="replay">版本回放</button>
       </span>
       <span class="hint" id="nodeInfo">—</span>
+      <button class="tab" id="liveBtn" hidden>↩ 回到最新</button>
       <a id="dl" href="#" download>下载全量 JSON</a>
     </div>
     <div class="mirror-note" id="mirrorNote">本地快照 · 在此点击/输入会回传服务器，在真实 Chrome 里执行</div>
@@ -35,6 +37,7 @@
       <iframe id="mirror" sandbox="allow-same-origin" title="页面本地模拟"></iframe>
     </div>
     <div class="tree" id="tree" hidden></div>
+    <div class="replay" id="replay" hidden></div>
     <div class="textview" id="textview"></div>
   </section>
 

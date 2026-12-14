@@ -65,6 +65,15 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 
 开启后 `/api/*`（除 `/api/health`）都要求 `x-session` 头，服务端拿它问一次 `whoami` RPC，通过才放行（缓存 60s）；未登录返回 401 并给出 `login` 地址。AI/脚本调用时把主站登录得到的令牌放在 `x-session`，不要放进 `Authorization`（那是网关 key）。`GET /api/whoami` 可查接入状态。
 
+## 版本时间线与回放
+
+存档本来就一版一份完整页面，给它加一层可查询的目录：
+
+- `capture()` 追加一行轻量索引到 `data/<uid>/<name>/timeline.jsonl`（版本、时间、标题、节点数、变动摘要），不反复读大存档；旧目录没有索引时 `/api/timeline` 会从 `rev-*.json` 懒迁移。
+- `GET /api/timeline?limit=80` 按倒序返回版本目录，属只读接口，受 `x-grant` 的空间与 `read` 范围约束。
+- 工作台「版本回放」tab 列出版本，点任一版把该版 HTML 塞进同一个禁脚本 iframe：**只读回放，点击/输入都不回传**；服务器侧继续变动也不会把回放冲掉，点「回到最新」恢复实时模式。
+- MCP 工具 `ib_timeline` / `ib_replay` 让 AI 也能查历史、取回某一版完整 HTML。
+
 ## AI 直接接入（MCP）
 
 「方便所有 AI 使用一个浏览器」不能只停在「有一套 HTTP API」。`mcp_server.py` 是零额外依赖的 **stdio MCP server**（JSON-RPC 2.0），把指令 API 包成标准 tools，任何支持 stdio MCP 的客户端加几行配置就能连：
@@ -94,6 +103,7 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 | `ib_line` | 下发任意一行指令 |
 | `ib_click` / `ib_type` | 按 `ref` 点击 / 输入 |
 | `ib_state` / `ib_archive` | 增量变动 / 完整存档 |
+| `ib_timeline` / `ib_replay` | 版本目录 / 取回某历史版完整页面 |
 | `ib_whoami` | 当前接入方式与授权范围 |
 
 只做协议转换：不复制浏览器逻辑、不复制账号逻辑、不落存档；归属与范围全由服务端按 `x-grant` 判定。401/403 会翻成 AI 看得懂的提示（令牌被撤销、只读授权不能操作等）。`ib_snapshot` 会把 `nodes` 里的按钮文字补进 `interactive`，否则 AI 只看到 `e1 button` 根本不知道能点什么。
@@ -182,6 +192,7 @@ curl -X POST localhost:8765/api/open -H 'Content-Type: application/json' \
 | GET | `/api/state?since=0&full=1` | 全量存档；`since=N` 时只返回 N 之后的 diff |
 | GET | `/api/stream?since=N` | SSE 实时变更流 |
 | GET | `/api/archive?rev=N` | 取任一版本的完整存档 JSON（含 HTML） |
+| GET | `/api/timeline?limit=80` | 版本目录（倒序、带变动摘要），见「版本时间线与回放」 |
 | GET | `/api/whoami` | 当前账号接入状态（见「账号系统」） |
 | GET | `/api/health` | 会话列表与闸门状态 |
 

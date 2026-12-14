@@ -412,6 +412,16 @@ class Session:
             d = diff_states(prev, st)
             self.states[self.rev] = st
             self.diffs[self.rev] = d
+            # 时间线索引：只追加一行元信息，回放列表不必反复读大存档
+            with open(os.path.join(self.dir, "timeline.jsonl"), "a",
+                      encoding="utf-8") as f:
+                f.write(json.dumps({"rev": self.rev, "ts": st["ts"],
+                                    "ts_human": st["ts_human"],
+                                    "url": st.get("url"), "title": st.get("title"),
+                                    "html_len": st.get("html_len"),
+                                    "nodes": len(st.get("nodes") or []),
+                                    "summary": d.get("summary", "")},
+                                   ensure_ascii=False) + "\n")
             # 只保留最近 60 版内存
             for r in list(self.states):
                 if r < self.rev - 60:
@@ -437,10 +447,14 @@ class Session:
         if cmd in ("goto", "open", "navigate"):
             target = url or text
             c.send_nowait("Page.navigate", {"url": target})
+            # ⚠ 总时限：Chrome 冷启动或慢站时，Runtime.evaluate 可能连续挂住。
+            #   原实现最多 60×(0.15+2)≈129s，HTTP 客户端早就超时了，
+            #   服务端线程还在空转。到点就继续采集当前状态，不把请求挂死。
             cur = ""
-            for _ in range(60):
+            deadline = time.time() + 12
+            while time.time() < deadline:
                 try:
-                    cur = c.js("location.href", timeout=2) or ""
+                    cur = c.js("location.href", timeout=1) or ""
                     if cur and cur != "about:blank":
                         break
                 except Exception:
@@ -705,7 +719,7 @@ def identity(tok):
 # 存 data/<uid>/grants.json，账号之间天然隔离。
 
 ACT_PATHS = {"/api/open", "/api/command", "/api/line"}
-READ_PATHS = {"/api/state", "/api/stream", "/api/archive",
+READ_PATHS = {"/api/state", "/api/stream", "/api/archive", "/api/timeline",
               "/api/health", "/api/whoami"}
 GRANT_LOCK = threading.Lock()
 
@@ -917,6 +931,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send({"ok": False, "error": "rev not found"}, 404)
             with open(path, encoding="utf-8") as f:
                 return self._send(json.load(f))
+
+        if p == "/api/timeline":
+            s = get_session(uid, want)
+            limit = max(1, min(to_int((q.get("limit") or ["60"])[0], 60), 200))
+            path = os.path.join(s.dir, "timeline.jsonl")
+            rows = []
+            if not os.path.exists(path):
+                # 旧存档目录没有索引：从 rev-*.json 懒迁移，只取元信息
+                import glob
+                for f in sorted(glob.glob(os.path.join(s.dir, "rev-*.json"))):
+                    try:
+                        with open(f, encoding="utf-8") as fh:
+                            a = json.load(fh)
+                        rows.append({"rev": a.get("rev"), "ts": a.get("ts"),
+                                     "ts_human": a.get("ts_human"), "url": a.get("url"),
+                                     "title": a.get("title"),
+                                     "html_len": len(a.get("html") or ""),
+                                     "nodes": len(a.get("nodes") or []),
+                                     "summary": ""})
+                    except Exception:
+                        pass
+            else:
+                with open(path, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            rows.append(json.loads(line))
+                        except Exception:
+                            pass
+            return self._send({"ok": True, "session": safe_name(want),
+                               "rev": s.rev, "total": len(rows),
+                               "versions": rows[-limit:][::-1]})
 
         if p == "/api/stream":
             s = get_session(uid, want)

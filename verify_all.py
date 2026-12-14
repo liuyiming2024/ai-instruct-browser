@@ -117,6 +117,16 @@ check('GET /api/archive?rev=abc 回 JSON 不崩',
       _bad_arch.status_code==200 and bool(_arch_json.get('html')),
       'HTTP %s'%_bad_arch.status_code)
 
+# 版本时间线：查询目录，不反复读大存档
+tl = requests.get(B+'/api/timeline?limit=80',timeout=10).json()
+check('GET /api/timeline 返回版本目录',
+      tl.get('ok') and tl.get('total',0)>=3 and len(tl.get('versions',[]))>=3,
+      'total=%s'%tl.get('total'))
+check('时间线按版本倒序且带节点数/变动摘要',
+      tl['versions'][0]['rev'] > tl['versions'][-1]['rev']
+      and all(('nodes' in v and 'title' in v and 'summary' in v) for v in tl['versions']),
+      str(tl['versions'][0])[:150])
+
 # SSE
 sse = []; ready = threading.Event()
 def listen():
@@ -164,6 +174,8 @@ tok = g.get('grant', {}).get('token')
 check('可签发带范围的 AI 接入令牌', bool(tok) and tok.startswith('ibg_'), str(g)[:160])
 GH = {'x-grant': tok}
 check('只读授权可读存档', requests.get(B+'/api/state',headers=GH,timeout=10).status_code==200)
+check('只读授权可查版本时间线',
+      requests.get(B+'/api/timeline',headers=GH,timeout=10).json().get('ok') is True)
 r = requests.post(B+'/api/command',headers=GH,json={'line':'snapshot'},timeout=15)
 check('只读授权禁止操作', r.status_code==403 and 'read-only' in r.json().get('error',''), r.text[:120])
 r = requests.get(B+'/api/state?session=space2',headers=GH,timeout=10)
@@ -241,6 +253,27 @@ with sync_playwright() as p:
           'nodes=%d'%pg.locator('.node').count())
     check('变更流有记录', pg.locator('.diff').count()>=1, 'diffs=%d'%pg.locator('.diff').count())
 
+    # 版本回放：读历史存档，只读、不回传指令
+    pg.locator('.tab[data-view="replay"]').click()
+    pg.wait_for_function("() => document.querySelectorAll('.rv').length >= 3", timeout=15000)
+    check('版本回放列表可打开', pg.locator('#replay').is_visible()
+          and pg.locator('.rv').count() >= 3, 'rows=%d'%pg.locator('.rv').count())
+    pg.locator('.rv').nth(1).click()
+    pg.wait_for_function("() => document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
+    check('回放渲染历史完整页面且显示回到最新',
+          pg.locator('#mirrorWrap').is_visible() and pg.locator('#liveBtn').is_visible()
+          and 'data-ib-ref' in pg.evaluate("document.querySelector('#mirror').srcdoc"),
+          pg.locator('#mirrorNote').inner_text())
+    rev_before = requests.get(B+'/api/state',timeout=10).json()['rev']
+    fr.locator('button#add').click()
+    pg.wait_for_timeout(1200)
+    rev_after = requests.get(B+'/api/state',timeout=10).json()['rev']
+    check('回放期间操作不回传服务器', rev_after == rev_before,
+          '%d -> %d'%(rev_before,rev_after))
+    pg.locator('#liveBtn').click()
+    pg.wait_for_function("() => !document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
+    check('回到最新恢复实时模式', pg.locator('#liveBtn').is_hidden())
+
     # 发布页
     pp = br.new_page(viewport={'width':390,'height':844})
     perr = []
@@ -277,6 +310,10 @@ def mcp_session(grant):
         p.stdin.write(json.dumps({'jsonrpc':'2.0','id':i,'method':method,
                                   'params':params or {}})+'\n')
         p.stdin.flush()
+        import select
+        # 长驻 MCP 若没回包，readline 会永久阻塞，CI 只能等 15 分钟超时。
+        if not select.select([p.stdout], [], [], 25)[0]:
+            raise RuntimeError('MCP 25s 未回包: %s' % method)
         return json.loads(p.stdout.readline())
     def tool(i, name, args=None):
         r = call(i, 'tools/call', {'name':name,'arguments':args or {}})
@@ -294,7 +331,7 @@ tl = mc(2, 'tools/list')
 names = [t['name'] for t in tl.get('result',{}).get('tools',[])]
 check('MCP tools/list 暴露完整指令工具',
       all(x in names for x in ('ib_open','ib_snapshot','ib_line','ib_click','ib_type',
-                               'ib_state','ib_archive','ib_whoami')), names)
+                               'ib_state','ib_archive','ib_timeline','ib_replay','ib_whoami')), names)
 _, snap = mt(3, 'ib_snapshot')
 check('MCP ib_snapshot 给出可读快照与 ref 文案',
       isinstance(snap, dict) and snap.get('rev') and
@@ -305,6 +342,14 @@ after = requests.get(B+'/api/state',timeout=10).json()['rev']
 check('MCP 指令在真实 Chrome 执行并产生新版本',
       res.get('isError') is False and isinstance(out,dict) and out.get('ok')
       and after >= before, 'rev %d -> %d'%(before,after))
+_, tlv = mt(11, 'ib_timeline', {'limit':10})
+check('MCP ib_timeline 给出版本目录',
+      isinstance(tlv, dict) and tlv.get('ok') and len(tlv.get('versions',[]))>=3,
+      str(tlv)[:160])
+rv = tlv.get('versions',[{}])[-1].get('rev', 1) if isinstance(tlv, dict) else 1
+_, rp = mt(12, 'ib_replay', {'rev':rv})
+check('MCP ib_replay 取回历史完整 HTML',
+      isinstance(rp, dict) and len(rp.get('html',''))>100, str(rp)[:120])
 _, who = mt(5, 'ib_whoami')
 check('MCP 标明委托接入方式', isinstance(who,dict) and who.get('via')=='grant', str(who)[:150])
 mp.stdin.close(); mp.terminate()

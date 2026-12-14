@@ -154,6 +154,16 @@ TOOLS = [
      "description": "取某一版本的完整存档（含渲染后 HTML）。内容可能较大。",
      "inputSchema": {"type": "object", "properties": {
          "rev": {"type": "integer", "description": "版本号；缺省取最新"}}}},
+    {"name": "ib_timeline",
+     "description": "列出本空间的存档版本（版本号、时间、标题、节点数、变动摘要）。"
+                    "想知道「刚才发生了什么」或要回放某一步时用。",
+     "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "最多返回几版，默认 60"}}}},
+    {"name": "ib_replay",
+     "description": "取回某一历史版本的完整页面存档（含渲染后 HTML）。",
+     "inputSchema": {"type": "object", "properties": {
+         "rev": {"type": "integer", "description": "版本号，来自 ib_timeline"}},
+         "required": ["rev"]}},
     {"name": "ib_whoami",
      "description": "查看当前接入方式、归属账号、授权范围与有效期。",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -191,6 +201,16 @@ def call_tool(name, args):
         rev = to_int(args.get("rev"), 0)
         if rev:
             p["rev"] = rev
+        ok, d = api("GET", "/api/archive", params=p)
+    elif name == "ib_timeline":
+        lim = to_int(args.get("limit"), 60)
+        ok, d = api("GET", "/api/timeline",
+                    params={"session": SPACE, "limit": max(1, min(lim, 200))})
+    elif name == "ib_replay":
+        rv = to_int(args.get("rev"), 0)
+        p = {"session": SPACE}
+        if rv:
+            p["rev"] = rv
         ok, d = api("GET", "/api/archive", params=p)
     elif name == "ib_whoami":
         ok, d = api("GET", "/api/whoami")

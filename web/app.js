@@ -30,6 +30,7 @@ let meta = {};               // url / title / text 等顶层字段
 let es = null;
 let currentView = 'mirror';
 let pendingType = null;
+let replayRev = null;        // null = 实时模式；数字 = 只读回放该版本
 
 function status(txt, bad) {
   $('#status').textContent = txt;
@@ -109,8 +110,9 @@ function loadFull() {
  */
 function renderMirror() {
   if (currentView !== 'mirror') return;
-  req(API('/api/archive?rev=' + rev)).then(r => r.json()).then(a => {
-    if (!a || a.rev !== rev || !a.html) return;
+  const want = replayRev === null ? rev : replayRev;
+  req(API('/api/archive?rev=' + want)).then(r => r.json()).then(a => {
+    if (!a || a.rev !== want || !a.html) return;
     const base = (a.url || '').replace(/"/g, '&quot;');
     const guard = `<base href="${base}"><style>
       html,body{background:#fff;color:#111}
@@ -124,8 +126,11 @@ function renderMirror() {
     else html = guard + html;
     const f = $('#mirror');
     f.srcdoc = html;
-    $('#mirrorNote').textContent = '本地快照 rev ' + rev + ' · ' + (a.url || '') +
-      ' · 操作回传服务器执行';
+    $('#liveBtn').hidden = replayRev === null;
+    $('#mirrorNote').textContent = (replayRev === null
+      ? '本地快照 rev ' + want + ' · ' + (a.url || '') + ' · 操作回传服务器执行'
+      : '回放 rev ' + want + ' · 只读存档，操作不回传；点「回到最新」继续') ;
+    if (replayRev !== null) $('#dl').href = API('/api/archive?rev=' + want);
   }).catch(() => {});
 }
 
@@ -133,6 +138,7 @@ function bindMirror(doc) {
   if (!doc || doc.__ibBound) return;
   doc.__ibBound = true;
   doc.addEventListener('click', e => {
+    if (replayRev !== null) return;   // 回放是只读存档，不做任何回传
     const el = e.target.closest && e.target.closest('[data-ib-ref]');
     if (!el) return;
     e.preventDefault();
@@ -147,6 +153,7 @@ function bindMirror(doc) {
     }
   }, true);
   const onInput = e => {
+    if (replayRev !== null) return;
     const el = e.target;
     if (!el || !el.getAttribute) return;
     const ref = el.getAttribute('data-ib-ref');
@@ -167,9 +174,64 @@ $('#mirror').addEventListener('load', () => {
   try { bindMirror($('#mirror').contentDocument); } catch (_) {}
 });
 
+/* ---------------- 版本时间线 / 回放 ----------------
+ * 存档本来就是一版一份完整页面，这里只是给它一个可查询的目录。
+ * 回放 = 把某个历史 rev 的 HTML 塞进同一个 iframe，只读、不回传指令。 */
+function renderTimeline() {
+  const box = $('#replay');
+  return req(API('/api/timeline?limit=80')).then(r => r.json()).then(d => {
+    box.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'rhead';
+    head.textContent = '共 ' + (d.total || 0) + ' 版存档 · 当前最新 rev ' +
+      (d.rev || 0) + ' · 点任一版本查看当时的完整页面';
+    box.appendChild(head);
+    for (const v of (d.versions || [])) {
+      const row = document.createElement('div');
+      row.className = 'rv' + (v.rev === (replayRev === null ? rev : replayRev) ? ' cur' : '');
+      const n = document.createElement('span');
+      n.className = 'rn'; n.textContent = 'rev ' + v.rev;
+      const t = document.createElement('span');
+      t.className = 'rt';
+      const b = document.createElement('b');
+      b.textContent = v.title || v.url || '（无标题）';
+      const sm = document.createElement('small');
+      sm.textContent = (v.ts_human || '') + ' · ' + (v.url || '');
+      t.append(b, sm);
+      const s = document.createElement('span');
+      s.className = 'rs';
+      s.textContent = (v.nodes || 0) + ' 节点 · ' + (v.summary || '首次采集');
+      row.append(n, t, s);
+      row.onclick = () => {
+        replayRev = v.rev;
+        currentView = 'mirror';
+        document.querySelectorAll('.tab[data-view]').forEach(x =>
+          x.classList.toggle('active', x.dataset.view === 'mirror'));
+        $('#mirrorWrap').hidden = false; $('#mirrorNote').hidden = false;
+        $('#tree').hidden = true; $('#replay').hidden = true;
+        renderMirror();
+      };
+      box.appendChild(row);
+    }
+  }).catch(() => {});
+}
+
+$('#liveBtn').onclick = () => {
+  replayRev = null;
+  $('#liveBtn').hidden = true;
+  loadFull().then(renderMirror);
+};
+
 /* ---------------- 只应用变动 ---------------- */
 function applyDiff(d) {
   if (!d || d.rev <= rev) return false;
+  if (replayRev !== null) {
+    // 回放时页面继续在服务器侧变动，但用户看的是历史存档，别把回放冲掉
+    rev = d.rev;
+    renderMeta();
+    if (currentView === 'replay') renderTimeline();
+    return true;
+  }
   if (d.op === 'full') { loadFull(); return true; }
   for (const c of d.changes) {
     if (c.op === 'add') {
@@ -295,14 +357,18 @@ $('#cmd').onkeydown = e => { if (e.key === 'Enter') $('#sendBtn').click(); };
 document.querySelectorAll('[data-cmd]').forEach(b => {
   b.onclick = () => send(b.dataset.cmd);
 });
-document.querySelectorAll('.tab').forEach(b => {
+document.querySelectorAll('.tab[data-view]').forEach(b => {
   b.onclick = () => {
     currentView = b.dataset.view;
-    document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === b));
+    document.querySelectorAll('.tab[data-view]').forEach(x => x.classList.toggle('active', x === b));
     $('#mirrorWrap').hidden = currentView !== 'mirror';
     $('#mirrorNote').hidden = currentView !== 'mirror';
     $('#tree').hidden = currentView !== 'tree';
-    if (currentView === 'mirror') renderMirror(); else renderTree();
+    $('#replay').hidden = currentView !== 'replay';
+    $('#liveBtn').hidden = replayRev === null;
+    if (currentView === 'mirror') renderMirror();
+    else if (currentView === 'tree') renderTree();
+    else renderTimeline();
   };
 });
 
