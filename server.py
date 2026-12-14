@@ -41,6 +41,17 @@ DATA = os.path.join(ROOT, "data")
 WEB = os.path.join(ROOT, "web")
 
 
+def to_int(v, default=0):
+    """把 URL 查询参数收口成整数：非法值回退默认，绝不抛异常。
+
+    since/rev 来自外部请求（?since=abc），裸 int() 会让该请求 500 且无 JSON 响应体。
+    """
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 # ------------------------------------------------------------------ CDP
 
 class CDP:
@@ -885,7 +896,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/state":
             s = get_session(uid, want)
-            since = int((q.get("since") or ["0"])[0])
+            since = to_int((q.get("since") or ["0"])[0])
             full = (q.get("full") or ["0"])[0] in ("1", "true")
             with s.lock:
                 rev = s.rev
@@ -900,7 +911,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/archive":
             s = get_session(uid, want)
-            rev = int((q.get("rev") or ["0"])[0]) or s.rev
+            rev = to_int((q.get("rev") or ["0"])[0]) or s.rev
             path = os.path.join(s.dir, "rev-%06d.json" % rev)
             if not os.path.exists(path):
                 return self._send({"ok": False, "error": "rev not found"}, 404)
@@ -909,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/stream":
             s = get_session(uid, want)
-            since = int((q.get("since") or ["0"])[0])
+            since = to_int((q.get("since") or ["0"])[0])
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")

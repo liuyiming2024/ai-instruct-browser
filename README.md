@@ -285,7 +285,9 @@ python3 verify_all.py          # 端口随机，不依赖外部服务
 SSE 需显式 chunked 否则 Python 客户端会缓冲到连接关闭；CDP 消息泵需短超时轮询并按 id 缓存响应，
 否则导航期间事件洪流会让指令空等；SIGTERM 要正常收尾以免泄漏 Chrome 子进程；
 MCP 长驻进程遇畸形参数（`since`/`rev` 非数字）时不再抛异常退出——数字参数统一收口，
-工具级与进程级各有异常兜底，一条坏调用不会让 AI 客户端从此断连。
+工具级与进程级各有异常兜底，一条坏调用不会让 AI 客户端从此断连；
+服务端 `/api/state` `/api/archive` `/api/stream` 的 `since`/`rev` 查询参数同样用 `to_int()` 收口，
+外部传 `?since=abc` 不再让请求崩成无 JSON 响应的 500（新增 2 项回归断言）。
 
 ## 发布页
 

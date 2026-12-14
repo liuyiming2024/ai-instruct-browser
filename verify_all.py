@@ -103,6 +103,20 @@ s = requests.get(B+'/api/state?since=1', timeout=20).json()
 check('GET /api/state?since=N 只回增量', s['mode']=='diff' and s['diff_count']>=2,
       'revs=%s'%[d['rev'] for d in s['diffs']])
 
+# 畸形数字参数不应让 API 崩成无 JSON 的 500（分库后新增的服务端健壮性回归）
+_bad_state = requests.get(B+'/api/state?since=abc', timeout=10)
+check('GET /api/state?since=abc 回 JSON 不崩',
+      _bad_state.status_code==200 and _bad_state.json().get('ok') is True,
+      'HTTP %s'%_bad_state.status_code)
+_bad_arch = requests.get(B+'/api/archive?rev=abc', timeout=10)
+try:
+    _arch_json = _bad_arch.json()
+except Exception:
+    _arch_json = {}
+check('GET /api/archive?rev=abc 回 JSON 不崩',
+      _bad_arch.status_code==200 and bool(_arch_json.get('html')),
+      'HTTP %s'%_bad_arch.status_code)
+
 # SSE
 sse = []; ready = threading.Event()
 def listen():
