@@ -41,6 +41,26 @@ DATA = os.path.join(ROOT, "data")
 WEB = os.path.join(ROOT, "web")
 
 
+# ------------------------------------------------------------ 诊断日志
+# IB_DEBUG=1 时按「逐变量」粒度打印，专门用于线上 CI 定位挂点：
+# 每条带 [DBG] 前缀、单调时钟、线程名和关键变量值，直接进 stderr，
+# workflow 用 tee 收进 verify_server.log，失败时随诊断一起上报。
+DEBUG = os.environ.get("IB_DEBUG", "0") in ("1", "true")
+_T0 = time.time()
+
+
+def dbg(where, **kv):
+    if not DEBUG:
+        return
+    try:
+        parts = ["%s=%r" % (k, v) for k, v in kv.items()]
+        print("[DBG] +%.3fs th=%s %s | %s" %
+              (time.time() - _T0, threading.current_thread().name, where, " ".join(parts)),
+              file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
 def to_int(v, default=0):
     """把 URL 查询参数收口成整数：非法值回退默认，绝不抛异常。
 
@@ -56,7 +76,9 @@ def to_int(v, default=0):
 
 class CDP:
     def __init__(self, ws_url, timeout=20):
+        dbg("CDP.__init__ enter", ws_url=ws_url[:100], timeout=timeout)
         self.ws = websocket.create_connection(ws_url, timeout=timeout)
+        dbg("CDP.__init__ connected", ws_url=ws_url[:100])
         self.seq = 0
         self.lock = threading.RLock()
         self.responses = {}   # id -> 响应；任何 call 读到的响应都先存这里，避免错配丢弃
@@ -65,6 +87,9 @@ class CDP:
     def _pump(self, want_id, deadline):
         """短超时读一条：CDP 会在指令回包之间夹带大量 Page/Network 事件，
         一次性长 recv 容易在事件间隙里空等，故用 0.2s 粒度轮询。"""
+        dbg("_pump enter", want_id=want_id, wait_s=round(deadline - time.time(), 2),
+            cached=list(self.responses)[:6], events=len(self.events))
+        n = 0
         while time.time() < deadline:
             if want_id in self.responses:
                 return self.responses.pop(want_id)
@@ -80,21 +105,33 @@ class CDP:
             if not raw:
                 continue
             msg = json.loads(raw)
+            n += 1
             if "id" in msg:
+                dbg("_pump recv RESPONSE", want_id=want_id, got_id=msg["id"],
+                    n=n, has_error="error" in msg, cache=list(self.responses)[:6])
                 self.responses[msg["id"]] = msg
             elif "method" in msg:
+                dbg("_pump recv EVENT", want_id=want_id, n=n,
+                    method=msg.get("method"), events=len(self.events))
                 self.events.append(msg)
                 if len(self.events) > 200:
                     self.events.pop(0)
+        dbg("_pump exit TIMEOUT", want_id=want_id, n=n,
+            cache=list(self.responses)[:6], events=len(self.events))
         return None
 
     def call(self, method, params=None, timeout=25):
+        t = time.time()
         with self.lock:
             self.seq += 1
             mid = self.seq
+            dbg("CDP.call enter", mid=mid, method=method, timeout=timeout,
+                params=str(params or {})[:160])
             self.ws.send(json.dumps({"id": mid, "method": method,
                                      "params": params or {}}, ensure_ascii=False))
             msg = self._pump(mid, time.time() + timeout)
+            dbg("CDP.call exit", mid=mid, method=method,
+                elapsed=round(time.time() - t, 3), got=("result" if msg else None))
             if msg is None:
                 raise TimeoutError("CDP %s 超时" % method)
             if "error" in msg:
@@ -106,14 +143,19 @@ class CDP:
         后续靠轮询 location/readyState 判断结果，滞留回包进 events 无害。"""
         with self.lock:
             self.seq += 1
-            self.ws.send(json.dumps({"id": self.seq, "method": method,
+            mid = self.seq
+            dbg("CDP.send_nowait", mid=mid, method=method, params=str(params or {})[:160])
+            self.ws.send(json.dumps({"id": mid, "method": method,
                                      "params": params or {}}, ensure_ascii=False))
 
     def js(self, expr, await_promise=False, timeout=25):
+        dbg("CDP.js enter", expr=str(expr)[:120], timeout=timeout)
         r = self.call("Runtime.evaluate", {
             "expression": expr, "returnByValue": True,
             "awaitPromise": await_promise, "userGesture": True,
         }, timeout=timeout)
+        dbg("CDP.js exit", expr=str(expr)[:80], value=str(r.get("result", {}).get("value"))[:100],
+            has_exception="exceptionDetails" in r)
         if "exceptionDetails" in r:
             d = r["exceptionDetails"]
             raise RuntimeError("JS 异常: " + str(d.get("text", d)))
@@ -318,11 +360,16 @@ def wait_stable(cdp, settle_ms=350, max_ms=2500):
     """等 JS 渲染把 DOM 稳定下来，避免把「刚渲染出来」误报成指令产生的变动。"""
     start = time.time()
     last, same = None, 0
+    round_n = 0
+    dbg("wait_stable enter", settle_ms=settle_ms, max_ms=max_ms)
     while (time.time() - start) * 1000 < max_ms:
+        round_n += 1
         sig = cdp.js("document.body ? "
                      "[document.body.children.length, "
                      "document.body.innerText.length, "
                      "document.querySelectorAll('*').length].join(',') : '0'")
+        dbg("wait_stable round", round_n=round_n, sig=sig, last=last, same=same,
+            elapsed_ms=round((time.time() - start) * 1000))
         if sig == last:
             same += 1
         else:
@@ -330,6 +377,8 @@ def wait_stable(cdp, settle_ms=350, max_ms=2500):
         if same >= 2 and (time.time() - start) * 1000 >= settle_ms:
             break
         time.sleep(0.12)
+    dbg("wait_stable exit", rounds=round_n, last=last, same=same,
+        elapsed_ms=round((time.time() - start) * 1000))
 
 
 def diff_states(old, new):
@@ -389,8 +438,15 @@ class Session:
 
     def capture(self):
         """采集全量内容 -> 落盘 -> 算 diff -> 通知订阅者。"""
+        t = time.time()
+        dbg("capture enter", session=self.name, rev=self.rev, dir=self.dir)
         with self.lock:
+            dbg("capture got lock", session=self.name, rev=self.rev)
             raw = self.cdp.js(CAPTURE_JS)
+            dbg("capture js returned", session=self.name,
+                keys=list(raw or {})[:10], nodes=len((raw or {}).get("nodes") or []),
+                html_len=len((raw or {}).get("html") or ""),
+                elapsed=round(time.time() - t, 3))
             self.rev += 1
             st = {"rev": self.rev, "ts": time.time(),
                   "ts_human": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -428,6 +484,9 @@ class Session:
                     self.states.pop(r, None)
                     self.diffs.pop(r, None)
             self.cond.notify_all()
+            dbg("capture done", session=self.name, rev=self.rev,
+                diff_summary=d.get("summary"), changes=len(d.get("changes") or []),
+                elapsed=round(time.time() - t, 3))
             return st, d
 
     def public(self, st, full=False):
@@ -444,6 +503,8 @@ class Session:
     def command(self, cmd, ref="", text="", js="", ms="300", url="", key="Enter",
                 settle=350):
         c = self.cdp
+        dbg("Session.command enter", cmd=cmd, ref=ref, text=str(text)[:80],
+            url=str(url)[:120], ms=ms, settle=settle, session=self.name)
         if cmd in ("goto", "open", "navigate"):
             target = url or text
             c.send_nowait("Page.navigate", {"url": target})
@@ -452,14 +513,21 @@ class Session:
             #   服务端线程还在空转。到点就继续采集当前状态，不把请求挂死。
             cur = ""
             deadline = time.time() + 12
+            poll = 0
+            dbg("goto enter", target=target, deadline_s=12)
             while time.time() < deadline:
+                poll += 1
                 try:
                     cur = c.js("location.href", timeout=1) or ""
+                    dbg("goto poll", poll=poll, cur=cur,
+                        left_s=round(deadline - time.time(), 2))
                     if cur and cur != "about:blank":
                         break
-                except Exception:
-                    pass
+                except Exception as e:
+                    dbg("goto poll EXC", poll=poll, exc=type(e).__name__,
+                        msg=str(e)[:120], left_s=round(deadline - time.time(), 2))
                 time.sleep(0.15)
+            dbg("goto loop exit", polls=poll, cur=cur, target=target)
             # DOM 是否稳定交给 wait_stable + capture 判断
             out = "NAVIGATED " + str(cur or target)
         elif cmd == "click":
@@ -524,9 +592,14 @@ class Session:
         else:
             raise ValueError("未知指令: " + cmd)
         settle = max(0, min(int(settle or 0), 5000))
+        dbg("command pre-settle", cmd=cmd, out=str(out)[:160], settle=settle,
+            rev=self.rev, session=self.name)
         if settle and cmd not in ("wait", "cookies", "screenshot", "help"):
             wait_stable(self.cdp, settle)
+        dbg("command pre-capture", cmd=cmd, session=self.name, rev=self.rev)
         st, d = self.capture()
+        dbg("command done", cmd=cmd, rev=st["rev"],
+            diff_summary=d.get("summary"), session=self.name)
         return {"ok": True, "out": out, "rev": st["rev"], "diff": d,
                 "state": self.public(st)}
 
@@ -592,18 +665,30 @@ def get_browser(uid):
         if uid in BROWSERS:
             return BROWSERS[uid]["port"]
         port = CHROME_PORT + len(BROWSERS)
+        dbg("get_browser enter", uid=uid, port=port, existing=list(BROWSERS),
+            no_chrome=NO_CHROME, headful=HEADFUL)
         proc = None
         profile = ((os.environ.get("IB_LOCAL_PROFILE") if uid == "local" else None)
                    or os.path.join(ROOT, ".chrome-profile-%s-%d" % (safe_uid(uid), port)))
         if not NO_CHROME:
             proc = start_chrome(port, profile, HEADFUL)
-        for _ in range(100):
+            dbg("get_browser chrome started", uid=uid, port=port,
+                pid=(proc.pid if proc else None), profile=profile)
+        ready = False
+        for i in range(100):
             try:
                 requests.get("http://127.0.0.1:%d/json/version" % port, timeout=0.5)
+                ready = True
+                dbg("get_browser chrome ready", uid=uid, port=port, tries=i + 1)
                 break
-            except Exception:
+            except Exception as e:
+                if i % 10 == 0:
+                    dbg("get_browser waiting", uid=uid, port=port, tries=i + 1,
+                        exc=type(e).__name__)
                 time.sleep(0.15)
-        else:
+        if not ready:
+            dbg("get_browser NOT READY", uid=uid, port=port,
+                pid=(proc.pid if proc else None))
             raise RuntimeError("账号浏览器调试端口未就绪: %d" % port)
         BROWSERS[uid] = {"port": port, "proc": proc, "profile": profile}
         return port
@@ -625,17 +710,24 @@ def get_session(uid, name):
     uid, name = safe_uid(uid), safe_name(name)
     key = session_key(uid, name)
     with SESS_LOCK:
+        dbg("get_session enter", uid=uid, name=name, key=key,
+            existing=list(SESSIONS)[:10])
         if key in SESSIONS:
             return SESSIONS[key]
         port = get_browser(uid)
         directory = os.path.join(DATA, uid, name)
-        s = Session(key, CDP(new_tab(port)), directory)
+        dbg("get_session new", key=key, port=port, directory=directory)
+        ws = new_tab(port)
+        dbg("get_session new_tab", key=key, ws=ws[:100])
+        s = Session(key, CDP(ws), directory)
         SESSIONS[key] = s
         s.capture()
+        dbg("get_session ready", key=key, rev=s.rev)
         return s
 
 
 def start_chrome(port, profile, headful):
+    dbg("start_chrome enter", port=port, profile=profile, headful=headful)
     exe = None
     for n in ("google-chrome", "google-chrome-stable", "chromium",
               "chromium-browser", "chrome"):
@@ -651,8 +743,11 @@ def start_chrome(port, profile, headful):
     if not headful:
         args.append("--headless=new")
     args.append("about:blank")
-    return subprocess.Popen(args, stdout=subprocess.DEVNULL,
+    dbg("start_chrome spawn", exe=exe, port=port, pid="pending", args=args)
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
+    dbg("start_chrome spawned", pid=proc.pid, port=port, poll=proc.poll())
+    return proc
 
 
 # --------------------------------------------------- 账号闸门（接入全站统一身份）
@@ -877,9 +972,14 @@ class Handler(BaseHTTPRequestHandler):
                            "login": LOGIN_PAGE}, 401)
 
     def do_GET(self):
+        t = time.time()
         u = urlparse(self.path)
         q = parse_qs(u.query)
         p = u.path
+        dbg("HTTP enter", method="GET", path=self.path[:180],
+            x_session=bool(self.headers.get("x-session")),
+            x_grant=bool(self.headers.get("x-grant")),
+            thr=threading.current_thread().name)
         ctx = self._ctx()
         uid, ident, allowed = ctx["uid"], ctx["ident"], ctx["ok"]
         want = (q.get("session") or ["default"])[0]
@@ -887,6 +987,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._need_login(ctx["grant_error"])
         if p.startswith("/api/") and allowed and not self._authorize(ctx, p, want):
             return
+        dbg("HTTP ctx", method="GET", path=p, uid=uid, allowed=allowed,
+            grant=bool(ctx["grant"]), grant_error=ctx["grant_error"],
+            want=want, query=str(q)[:160])
 
         if p == "/api/grants" and allowed:
             return self._send({"ok": True, "account": uid,
@@ -1033,8 +1136,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._send({"ok": False, "error": "unknown path"}, 404)
 
     def do_POST(self):
+        t = time.time()
         u = urlparse(self.path)
         p = u.path
+        dbg("HTTP enter", method="POST", path=self.path[:180],
+            x_session=bool(self.headers.get("x-session")),
+            x_grant=bool(self.headers.get("x-grant")),
+            clen=self.headers.get("Content-Length"),
+            thr=threading.current_thread().name)
         ctx = self._ctx()
         uid, allowed = ctx["uid"], ctx["ok"]
         if p.startswith("/api/") and not allowed:
@@ -1044,6 +1153,8 @@ class Handler(BaseHTTPRequestHandler):
                 or (parse_qs(u.query).get("session") or ["default"])[0])
         if p.startswith("/api/") and allowed and not self._authorize(ctx, p, name):
             return
+        dbg("HTTP ctx", method="POST", path=p, uid=uid, allowed=allowed,
+            grant=bool(ctx["grant"]), name=name, body=str(b)[:220])
 
         try:
             if p == "/api/grants" and allowed:
@@ -1086,7 +1197,11 @@ class Handler(BaseHTTPRequestHandler):
 
             return self._send({"ok": False, "error": "unknown path"}, 404)
         except Exception as e:
+            dbg("HTTP POST EXC", path=p, exc=type(e).__name__, msg=str(e)[:200],
+                elapsed=round(time.time() - t, 3))
             return self._send({"ok": False, "error": str(e)}, 400)
+        finally:
+            dbg("HTTP leave", method="POST", path=p, elapsed=round(time.time() - t, 3))
 
 
 def main():

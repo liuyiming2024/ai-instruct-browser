@@ -11,6 +11,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  checks: write          # 失败时把诊断写进 check-run，便于经 API 精确读取
 
 concurrency:
   group: pages
@@ -29,6 +30,8 @@ jobs:
       - name: 安装依赖
         run: pip install -r requirements.txt playwright
       - name: 运行验收并写回作业摘要
+        env:
+          IB_DEBUG: '1'          # 服务端逐变量诊断日志，进 verify_server.log
         run: |
           set -o pipefail
           python3 verify_all.py 2>&1 | tee verify_out.log
@@ -39,10 +42,51 @@ jobs:
         run: |
           echo "===== verify_out.log ====="
           tail -120 verify_out.log || true
-          echo "===== verify_server.log ====="
-          tail -120 verify_server.log || true
+          echo "===== verify_server.log（逐变量诊断） ====="
+          tail -200 verify_server.log || true
           echo "===== 失败断言 ====="
           grep '^FAIL' verify_out.log || true
+      - name: 失败时把诊断写进 check-run（可经 API 读取）
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          def rd(p):
+              try: return open(p, encoding='utf-8', errors='replace').read()
+              except Exception: return '(missing %s)' % p
+          out, srv = rd('verify_out.log'), rd('verify_server.log')
+          fails = [l for l in out.splitlines() if l.startswith('FAIL') or 'PASS ===' in l]
+          keys = [l for l in srv.splitlines()
+                  if any(k in l for k in ('EXC', 'TIMEOUT', 'NOT READY', 'Traceback',
+                                          'goto loop exit', 'capture done', '_pump exit'))]
+          text = ('===== 失败断言 / 汇总 =====\n' + '\n'.join(fails) +
+                  '\n\n===== verify_out.log 全文 =====\n' + out +
+                  '\n\n===== 服务端诊断关键行 =====\n' + '\n'.join(keys) +
+                  '\n\n===== verify_server.log 头部 =====\n' +
+                  '\n'.join(srv.splitlines()[:120]) +
+                  '\n\n===== verify_server.log 尾部 =====\n' +
+                  '\n'.join(srv.splitlines()[-260:]))
+          body = {"name": "verify-diagnostics", "head_sha": os.environ['SHA'],
+                  "status": "completed", "conclusion": "failure",
+                  "output": {"title": "端到端验收诊断（逐变量）",
+                             "summary": "FAIL: %s" % '; '.join(fails[:6]),
+                             "text": text[:65000]}}
+          req = urllib.request.Request(
+              'https://api.github.com/repos/%s/check-runs' % os.environ['GITHUB_REPOSITORY'],
+              data=json.dumps(body).encode(), method='POST',
+              headers={"Authorization": "Bearer " + os.environ['GH_TOKEN'],
+                       "Accept": "application/vnd.github+json",
+                       "Content-Type": "application/json",
+                       "User-Agent": "ib-verify"})
+          try:
+              r = urllib.request.urlopen(req, timeout=30)
+              print('check-run created', r.status)
+          except Exception as e:
+              print('check-run failed', type(e).__name__, str(e)[:300])
+          PY
       - name: 上传验收产物（便于下轮读日志）
         if: always()
         uses: actions/upload-artifact@v4
