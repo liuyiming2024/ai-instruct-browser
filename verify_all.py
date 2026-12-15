@@ -260,7 +260,10 @@ with sync_playwright() as p:
           and 'rev ' in pg.locator('#mirrorNote').inner_text(),
           pg.locator('#mirrorNote').inner_text())
     pg.locator('#liveBtn').click()
-    pg.wait_for_function("() => !document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
+    # 恢复是异步的：loadFull→renderMirror 完成前 srcdoc 还是回看版，
+    # 必须等最新版内容回来，否则后续「模拟页里能看到 JS 渲染内容」会误判。
+    pg.wait_for_function("() => (document.querySelector('#mirror')?.srcdoc || '').includes('JS 行 1')",
+                         timeout=15000)
     check('本地模拟视图默认展示', pg.locator('#mirrorWrap').is_visible())
     pg.wait_for_function("() => document.querySelector('#mirror')?.srcdoc?.length > 200", timeout=15000)
     srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")
