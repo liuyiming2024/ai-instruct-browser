@@ -116,7 +116,8 @@ POST /api/grants {"action":"create","label":"我的助手",
        "spaces":["default"],"scope":"read","days":30}   # 返回 token，仅此一次
 POST /api/grants {"action":"pause","id":"g..."}         # 暂停（可恢复）
 POST /api/grants {"action":"resume","id":"g..."}        # 恢复
-POST /api/grants {"action":"revoke","id":"g..."}        # 撤销（永久）</code></pre>
+POST /api/grants {"action":"revoke","id":"g..."}        # 撤销（永久）
+POST /api/grants {"action":"cleanup"}                   # 清掉全部已过期授权</code></pre>
   <p>AI 调用时把令牌放在 <code>x-grant</code> 头；服务端按令牌问出归属账号，<b>不接受调用方自报账号</b>。</p>
   <pre><code>curl -H 'x-grant: ibg_...' https://&lt;服务&gt;/api/state?full=1
 curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
@@ -126,7 +127,7 @@ curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
     <tr><td><code>read</code></td><td><code>/api/state</code> <code>/api/stream</code> <code>/api/archive</code> <code>/api/health</code> <code>/api/whoami</code></td></tr>
     <tr><td><code>act</code></td><td>上述全部 + <code>/api/open</code> <code>/api/command</code> <code>/api/line</code></td></tr>
   </table>
-  <p>越界返回 403（<code>read-only grant</code> / <code>space not granted</code>），暂停返回 401 <code>grant paused</code>，撤销/过期/伪造返回 401 <code>invalid or revoked grant</code>。<code>/api/whoami</code> 会标明 <code>via: grant</code> 及当前授权范围。</p>
+  <p>越界返回 403（<code>read-only grant</code> / <code>space not granted</code>），暂停返回 401 <code>grant paused</code>，撤销/过期/伪造返回 401 <code>invalid or revoked grant</code>。<code>/api/whoami</code> 会标明 <code>via: grant</code> 及当前授权范围。到期前 3 天工作台标「即将到期」并汇总数量，过期授权可一键清理。</p>
   <div class="note"><b>部署提示</b>：授权存于 <code>data/&lt;uid&gt;/grants.json</code>。免费主机若磁盘非持久（如 HF Spaces 免费档），重启后授权与页面存档都会丢，需要重新签发。</div>
 
   <h2 id="mcp">AI 直接接入（MCP）</h2>

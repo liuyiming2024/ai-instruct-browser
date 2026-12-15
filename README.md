@@ -159,7 +159,7 @@ curl -X POST localhost:8765/api/grants -H 'Content-Type: application/json' \
 | `read` | `state` / `stream` / `archive` / `health` / `whoami` |
 | `act` | 上述 + `open` / `command` / `line` |
 
-`POST /api/grants {"action":"pause"|"resume","id":"g..."}` 可**暂时收回**一张授权而不删除它，之后再点「恢复」原令牌继续有效。暂停期间该令牌返回 401 `grant paused`（与 `invalid or revoked grant` 区分开，AI 客户端能看懂），撤销仍是永久失效。授权列表与工作台显示「暂停 / 恢复 / 已暂停」，配合「用过 / 未用过」可及时发现闲置或可疑接入。
+`POST /api/grants {"action":"pause"|"resume","id":"g..."}` 可**暂时收回**一张授权而不删除它，之后再点「恢复」原令牌继续有效。暂停期间该令牌返回 401 `grant paused`（与 `invalid or revoked grant` 区分开，AI 客户端能看懂），撤销仍是永久失效。授权列表与工作台显示「暂停 / 恢复 / 已暂停」，配合「用过 / 未用过」可及时发现闲置或可疑接入。到期前 3 天内，工作台会标「即将到期」并在面板头部汇总数量；`POST /api/grants {"action":"cleanup"}` 一键清掉已过期授权（清理后令牌立即失效）。
 
 `GET /api/grants` 列本账号授权（不返回令牌与摘要）。越界 403（`read-only grant` / `space not granted`）；委托令牌不能管理授权；撤销/过期/伪造一律 401 `invalid or revoked grant`，**且不会回落成未授权的本机访问**——否则撤销等于没撤销。`/api/whoami` 会标明 `via: grant` 与范围。工作台侧栏「AI 接入授权」可直接签发、复制、撤销。
 

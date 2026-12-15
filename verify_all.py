@@ -277,6 +277,10 @@ with sync_playwright() as p:
           pg.locator('#gNew').count() == 1 and pg.locator('#gScope').count() == 1
           and pg.locator('.grow').count() >= 1,
           pg.locator('#grantInfo').inner_text())
+    pg.wait_for_function("() => document.querySelector('#grantInfo').textContent.includes('即将到期')", timeout=15000)
+    check('授权面板提示即将到期',
+          '即将到期' in pg.locator('#grantInfo').inner_text(),
+          pg.locator('#grantInfo').inner_text())
     check('工作台授权可暂停/恢复而不必撤销',
           any(x in pg.locator('#grantList').inner_text() for x in ('暂停','恢复')),
           pg.locator('#grantList').inner_text()[:120])
@@ -511,6 +515,20 @@ check('只读授权可查本空间审计',
 check('只读授权越界查别的空间被拒',
       requests.get(B+'/api/ops?space=space2',headers={'x-grant':rg['token']},timeout=10).status_code==403)
 requests.post(B+'/api/grants', json={'action':'revoke','id':rg['id']}, timeout=10)
+
+# 过期授权清理：先造一张过期的，再一键清掉，令牌随之失效
+xgr = requests.post(B+'/api/grants', json={'action':'create','label':'过期待清理',
+                     'spaces':['default'],'scope':'read','days':1}, timeout=15).json()['grant']
+_gp = os.path.join(APP,'data','local','grants.json')
+_rows = json.load(open(_gp,encoding='utf-8'))
+for _r in _rows:
+    if _r.get('id') == xgr['id']: _r['exp'] = time.time() - 1
+json.dump(_rows, open(_gp,'w',encoding='utf-8'), ensure_ascii=False)
+_cc = requests.post(B+'/api/grants', json={'action':'cleanup'}, timeout=10).json()
+check('可一键清理已过期授权',
+      _cc.get('ok') and _cc.get('removed')>=1, str(_cc)[:120])
+check('清理后过期令牌确实失效',
+      requests.get(B+'/api/state',headers={'x-grant':xgr['token']},timeout=10).status_code==401)
 
 # 连接 AI 子页：静态生成配置，不上传任何输入
 cn = requests.get(B+'/connect',timeout=10)

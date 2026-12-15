@@ -1333,6 +1333,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p == "/api/grants" and allowed:
                 with GRANT_LOCK:
+                    if b.get("action") == "cleanup":
+                        rows = grants_load(uid)
+                        left = [x for x in rows if x.get("exp", 0) > time.time()]
+                        grants_save(uid, left)
+                        return self._send({"ok": True,
+                                           "removed": len(rows) - len(left)})
                     if b.get("action") in ("pause", "resume"):
                         rows = grants_load(uid)
                         hit = 0

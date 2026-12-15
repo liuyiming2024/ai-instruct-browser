@@ -558,11 +558,13 @@ function loadGrants() {
       l.className = 'gl'; l.textContent = g.label || g.id;
       const m = document.createElement('span');
       m.className = 'gm';
+      const soon = g.active && g.exp * 1000 - Date.now() < 3 * 86400 * 1000;
+      if (soon) row.classList.add('soon');
       m.textContent = (g.scope === 'read' ? '只读' : '可操作') + ' · ' +
         ((g.spaces || []).join(',') || '*') + ' · ' +
         (g.last_used_human ? ('用过 ' + g.last_used_human.slice(5, 16))
                            : '未用过') +
-        (g.paused ? ' · 已暂停' : (g.active ? '' : ' · 已过期'));
+        (g.paused ? ' · 已暂停' : (g.active ? (soon ? ' · 即将到期' : '') : ' · 已过期'));
       const pause = document.createElement('button');
       pause.textContent = g.paused ? '恢复' : '暂停';
       pause.onclick = () => req('/api/grants', {
@@ -578,7 +580,10 @@ function loadGrants() {
       row.append(l, m, pause, btn);
       box.appendChild(row);
     });
-    $('#grantInfo').textContent = rows.filter(x => x.active).length + ' 个有效授权';
+    const soonN = rows.filter(x => x.active &&
+      x.exp * 1000 - Date.now() < 3 * 86400 * 1000).length;
+    $('#grantInfo').textContent = rows.filter(x => x.active).length + ' 个有效授权' +
+      (soonN ? ' · ' + soonN + ' 个即将到期' : '');
   }).catch(() => {});
 }
 
