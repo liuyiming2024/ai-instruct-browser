@@ -235,7 +235,7 @@ data/&lt;session&gt;/shot-N.png        # 仅在调用 screenshot 时产生</code
   <p><code>ops.jsonl</code> 记录指令级行为，和 <code>timeline.jsonl</code>（页面变成什么样）互补：来源（<code>session</code> 人 / <code>grant</code> AI 及授权名）、指令内容、成功与否、返回摘要、产生的版本号、耗时。<code>/api/open</code>、<code>/api/command</code>、<code>/api/line</code> 成功与失败都记。</p>
   <pre><code>GET /api/ops?limit=60&amp;space=default</code></pre>
   <p>按时间倒序返回。属只读接口：委托令牌只能查自己被授权空间内的记录，<code>?space=</code> 越界返回 403。每次委托调用成功会更新授权的 <code>last_used</code>，授权列表会显示「用过 / 未用过」，方便发现长期闲置的授权并撤销。</p>
-  <p>工作台侧栏「最近操作」区分「你」和「AI · 授权名」；AI 侧对应 <code>ib_ops</code> 工具，可自查刚下发过什么。</p>
+  <p>工作台侧栏「最近操作」区分「你」和「AI · 授权名」；<b>点任意一条可直接跳到它产生的那一版回放</b>，把「谁做的」和「页面变成什么样」接起来。AI 侧对应 <code>ib_ops</code> 工具，可自查刚下发过什么。</p>
 
   <h2 id="verify">验收</h2>
   <pre><code>pip install requests websocket-client playwright

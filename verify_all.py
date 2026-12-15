@@ -253,6 +253,14 @@ with sync_playwright() as p:
     check('工作台显示人和 AI 的最近操作',
           pg.locator('#opslist').count()==1 and pg.locator('.orow').count()>=3,
           'rows=%d'%pg.locator('.orow').count())
+    pg.locator('.orow').first.click()
+    pg.wait_for_function("() => document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
+    check('点操作记录可回看它产生的那一版',
+          pg.locator('#liveBtn').is_visible()
+          and 'rev ' in pg.locator('#mirrorNote').inner_text(),
+          pg.locator('#mirrorNote').inner_text())
+    pg.locator('#liveBtn').click()
+    pg.wait_for_function("() => !document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
     check('本地模拟视图默认展示', pg.locator('#mirrorWrap').is_visible())
     pg.wait_for_function("() => document.querySelector('#mirror')?.srcdoc?.length > 200", timeout=15000)
     srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")

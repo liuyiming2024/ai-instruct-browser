@@ -480,7 +480,20 @@ function loadOps() {
       a.className = 'oa';
       a.textContent = (o.action || '') + (o.rev ? ('  → rev ' + o.rev) : '') +
         (o.ok ? '' : ('  ' + (o.out || '失败')));
-      a.title = (o.out || '') + ' · ' + (o.ts_human || '');
+      a.title = (o.out || '') + ' · ' + (o.ts_human || '') +
+        (o.rev ? ' · 点击回看 rev ' + o.rev : '');
+      if (o.rev) {
+        row.style.cursor = 'pointer';
+        row.onclick = () => {
+          replayRev = o.rev;
+          currentView = 'mirror';
+          document.querySelectorAll('.tab[data-view]').forEach(x =>
+            x.classList.toggle('active', x.dataset.view === 'mirror'));
+          $('#mirrorWrap').hidden = false; $('#mirrorNote').hidden = false;
+          $('#tree').hidden = true; $('#replay').hidden = true;
+          renderMirror();
+        };
+      }
       row.append(t, v, a);
       box.appendChild(row);
     });

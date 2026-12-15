@@ -75,7 +75,7 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 | `action` / `ok` / `out` | 下发的指令、成功与否、返回摘要 |
 | `rev` / `elapsed` | 产生了哪一版存档、耗时 |
 
-`/api/open`、`/api/command`、`/api/line` 成功与失败都记；`GET /api/ops?limit=60&space=X` 按倒序返回，属只读接口。委托令牌只能查自己被授权空间内的记录（`?space=` 越界 403）。每次 grant 调用成功会更新 `grants.json` 的 `last_used`，授权列表直接显示「用过 / 未用过」。工作台侧栏「最近操作」区分「你」和「AI · 授权名」；MCP 工具 `ib_ops` 让 AI 自查做过什么。
+`/api/open`、`/api/command`、`/api/line` 成功与失败都记；`GET /api/ops?limit=60&space=X` 按倒序返回，属只读接口。委托令牌只能查自己被授权空间内的记录（`?space=` 越界 403）。每次 grant 调用成功会更新 `grants.json` 的 `last_used`，授权列表直接显示「用过 / 未用过」。工作台侧栏「最近操作」区分「你」和「AI · 授权名」，**点任意一条可直接回看它产生的那一版页面**——「谁做的」和「页面变成什么样」在这里接上了；MCP 工具 `ib_ops` 让 AI 自查做过什么。
 
 ## 版本时间线与回放
 
