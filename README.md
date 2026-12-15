@@ -65,6 +65,18 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 
 开启后 `/api/*`（除 `/api/health`）都要求 `x-session` 头，服务端拿它问一次 `whoami` RPC，通过才放行（缓存 60s）；未登录返回 401 并给出 `login` 地址。AI/脚本调用时把主站登录得到的令牌放在 `x-session`，不要放进 `Authorization`（那是网关 key）。`GET /api/whoami` 可查接入状态。
 
+## 操作审计（谁做了什么）
+
+`data/<uid>/ops.jsonl` 记录**指令级**行为，与 `timeline.jsonl`（页面变成什么样）互补，合起来才是「每一步都有记录」：
+
+| 字段 | 含义 |
+| --- | --- |
+| `via` / `grant_id` / `grant_label` | `session`（人）/ `grant`（AI，哪张授权） |
+| `action` / `ok` / `out` | 下发的指令、成功与否、返回摘要 |
+| `rev` / `elapsed` | 产生了哪一版存档、耗时 |
+
+`/api/open`、`/api/command`、`/api/line` 成功与失败都记；`GET /api/ops?limit=60&space=X` 按倒序返回，属只读接口。委托令牌只能查自己被授权空间内的记录（`?space=` 越界 403）。每次 grant 调用成功会更新 `grants.json` 的 `last_used`，授权列表直接显示「用过 / 未用过」。工作台侧栏「最近操作」区分「你」和「AI · 授权名」；MCP 工具 `ib_ops` 让 AI 自查做过什么。
+
 ## 版本时间线与回放
 
 存档本来就一版一份完整页面，给它加一层可查询的目录：
@@ -104,6 +116,7 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 | `ib_click` / `ib_type` | 按 `ref` 点击 / 输入 |
 | `ib_state` / `ib_archive` | 增量变动 / 完整存档 |
 | `ib_timeline` / `ib_replay` | 版本目录 / 取回某历史版完整页面 |
+| `ib_ops` | 最近操作审计（人或 AI、指令、结果、版本） |
 | `ib_whoami` | 当前接入方式与授权范围 |
 
 只做协议转换：不复制浏览器逻辑、不复制账号逻辑、不落存档；归属与范围全由服务端按 `x-grant` 判定。401/403 会翻成 AI 看得懂的提示（令牌被撤销、只读授权不能操作等）。`ib_snapshot` 会把 `nodes` 里的按钮文字补进 `interactive`，否则 AI 只看到 `e1 button` 根本不知道能点什么。
@@ -193,6 +206,7 @@ curl -X POST localhost:8765/api/open -H 'Content-Type: application/json' \
 | GET | `/api/stream?since=N` | SSE 实时变更流 |
 | GET | `/api/archive?rev=N` | 取任一版本的完整存档 JSON（含 HTML） |
 | GET | `/api/timeline?limit=80` | 版本目录（倒序、带变动摘要），见「版本时间线与回放」 |
+| GET | `/api/ops?limit=60` | 操作审计（谁下发了什么指令），见「操作审计」 |
 | GET | `/api/whoami` | 当前账号接入状态（见「账号系统」） |
 | GET | `/api/health` | 会话列表与闸门状态 |
 

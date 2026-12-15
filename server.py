@@ -815,7 +815,7 @@ def identity(tok):
 
 ACT_PATHS = {"/api/open", "/api/command", "/api/line"}
 READ_PATHS = {"/api/state", "/api/stream", "/api/archive", "/api/timeline",
-              "/api/health", "/api/whoami"}
+              "/api/ops", "/api/health", "/api/whoami"}
 GRANT_LOCK = threading.Lock()
 
 
@@ -878,10 +878,75 @@ def grant_resolve(tok):
     return None
 
 
+def ops_path(uid, space):
+    return os.path.join(DATA, safe_uid(uid), "ops.jsonl")
+
+
+def op_log(uid, space, ctx, action, ok, out, rev, elapsed):
+    """记一条操作审计：谁（人或哪张授权）、做了什么、结果、产生哪一版。
+
+    与 timeline.jsonl 的区别：时间线记「页面变成什么样」，ops 记「谁下发了什么指令」。
+    两者合起来才是「每一步都有记录」。
+    """
+    g = ctx["grant"]
+    try:
+        line = {"ts": time.time(), "ts_human": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "uid": uid, "session": safe_name(space),
+                "via": "grant" if g else "session",
+                "grant_id": g["id"] if g else None,
+                "grant_label": None,
+                "action": str(action)[:300], "ok": bool(ok),
+                "out": str(out)[:300], "rev": rev,
+                "elapsed": round(elapsed, 3)}
+        if g:
+            for row in grants_load(uid):
+                if row.get("id") == g["id"]:
+                    line["grant_label"] = row.get("label")
+                    break
+        os.makedirs(os.path.dirname(ops_path(uid, space)), exist_ok=True)
+        with open(ops_path(uid, space), "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    if g:
+        try:
+            with GRANT_LOCK:
+                rows = grants_load(uid)
+                for row in rows:
+                    if row.get("id") == g["id"]:
+                        row["last_used"] = time.time()
+                        row["last_used_human"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                        break
+                grants_save(uid, rows)
+        except Exception:
+            pass
+
+
+def ops_load(uid, spaces, limit=60, space=None):
+    """读审计流。委托令牌只能看自己被授权空间内的记录。"""
+    out = []
+    try:
+        with open(ops_path(uid, "default"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                if space and r.get("session") != space:
+                    continue
+                if spaces and "*" not in spaces and r.get("session") not in spaces:
+                    continue
+                out.append(r)
+    except Exception:
+        pass
+    return out[-max(1, min(limit, 200)):][::-1]
+
+
 def grant_public(g):
     """列表展示：不返回 hash，另给可读状态。"""
     return {"id": g.get("id"), "label": g.get("label"), "spaces": g.get("spaces"),
             "scope": g.get("scope"), "exp": g.get("exp"), "created": g.get("created"),
+            "last_used": g.get("last_used"), "last_used_human": g.get("last_used_human"),
             "active": g.get("exp", 0) > time.time()}
 
 
@@ -1066,6 +1131,16 @@ class Handler(BaseHTTPRequestHandler):
                                "rev": s.rev, "total": len(rows),
                                "versions": rows[-limit:][::-1]})
 
+        if p == "/api/ops":
+            limit = max(1, min(to_int((q.get("limit") or ["60"])[0], 60), 200))
+            space = (q.get("space") or [None])[0]
+            sp = ctx["grant"]["spaces"] if ctx["grant"] else ["*"]
+            if ctx["grant"] and "*" not in sp and (not space or space not in sp):
+                return self._send({"ok": False, "error": "space not granted"}, 403)
+            rows = ops_load(uid, sp, limit, space)
+            return self._send({"ok": True, "account": uid,
+                               "total": len(rows), "ops": rows})
+
         if p == "/api/stream":
             s = get_session(uid, want)
             since = to_int((q.get("since") or ["0"])[0])
@@ -1177,23 +1252,37 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/open":
                 s = get_session(uid, name)
                 r = s.command("goto", url=b.get("url", ""))
+                op_log(uid, name, ctx, "goto " + str(b.get("url", "")),
+                       r.get("ok"), r.get("out"), r.get("rev"), time.time() - t)
                 return self._send(r)
 
             if p == "/api/command":
                 s = get_session(uid, name)
-                if "line" in b or b.get("cmd") == "line":
-                    r = s.line(b.get("line") or b.get("text") or "")
-                else:
-                    r = s.command(
-                        b.get("cmd", ""), ref=b.get("ref", ""),
-                        text=b.get("text", ""), js=b.get("js", ""),
-                        ms=str(b.get("ms", "300")), url=b.get("url", ""),
-                        key=b.get("key", "Enter"), settle=b.get("settle", 350))
+                action = (b.get("line") or b.get("text") or b.get("cmd") or "")
+                if b.get("ref"):
+                    action += " " + str(b["ref"])
+                try:
+                    if "line" in b or b.get("cmd") == "line":
+                        r = s.line(b.get("line") or b.get("text") or "")
+                    else:
+                        r = s.command(
+                            b.get("cmd", ""), ref=b.get("ref", ""),
+                            text=b.get("text", ""), js=b.get("js", ""),
+                            ms=str(b.get("ms", "300")), url=b.get("url", ""),
+                            key=b.get("key", "Enter"), settle=b.get("settle", 350))
+                except Exception as e:
+                    op_log(uid, name, ctx, action, False, str(e), None, time.time() - t)
+                    raise
+                op_log(uid, name, ctx, action, r.get("ok"), r.get("out"),
+                       r.get("rev"), time.time() - t)
                 return self._send(r)
 
             if p == "/api/line":
                 s = get_session(uid, name)
-                return self._send(s.line(b.get("text", "")))
+                r = s.line(b.get("text", ""))
+                op_log(uid, name, ctx, str(b.get("text", "")), r.get("ok"),
+                       r.get("out"), r.get("rev"), time.time() - t)
+                return self._send(r)
 
             return self._send({"ok": False, "error": "unknown path"}, 404)
         except Exception as e:

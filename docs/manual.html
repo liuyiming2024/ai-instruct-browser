@@ -50,7 +50,7 @@ footer{border-top:1px solid var(--line);padding:26px 0;color:var(--muted);font-s
 
 <div class="toc"><div class="wrap">
   <a href="#run">启动</a><a href="#account">账号系统</a><a href="#grant">AI 接入授权</a><a href="#mcp">AI 直接接入</a><a href="#api">API 使用方法</a><a href="#commands">指令集</a>
-  <a href="#archive">存档格式</a><a href="#replay">版本回放</a><a href="#verify">验收</a><a href="#deploy">部署</a><a href="#safety">安全边界</a>
+  <a href="#archive">存档格式</a><a href="#replay">版本回放</a><a href="#ops">操作审计</a><a href="#verify">验收</a><a href="#deploy">部署</a><a href="#safety">安全边界</a>
 </div></div>
 
 <main><div class="wrap">
@@ -153,6 +153,7 @@ curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
     <tr><td><code>ib_click</code> / <code>ib_type</code></td><td>按 <code>ref</code> 点击 / 输入</td></tr>
     <tr><td><code>ib_state</code> / <code>ib_archive</code></td><td>增量变动 / 完整存档（含 HTML）</td></tr>
     <tr><td><code>ib_timeline</code> / <code>ib_replay</code></td><td>版本目录 / 取回某历史版完整页面</td></tr>
+    <tr><td><code>ib_ops</code></td><td>最近操作审计（人或 AI、指令、结果、版本）</td></tr>
     <tr><td><code>ib_whoami</code></td><td>当前接入方式与授权范围</td></tr>
   </table>
   <p>推荐循环：<code>ib_snapshot</code> 读 <code>interactive</code> 里的编号 → <code>ib_click</code> / <code>ib_type</code> → 看返回里的新版本与变动。<code>ib_snapshot</code> 会把 <code>nodes</code> 里的按钮文字补进列表，否则 AI 只看到 <code>e1 button</code> 不知道能点什么。401/403 会翻成人话提示（令牌被撤销、只读授权不能操作等）。</p>
@@ -168,6 +169,7 @@ curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
     <tr><td>GET</td><td><code>/api/archive?rev=N</code></td><td>任一版本完整存档 JSON（含 HTML）</td></tr>
     <tr><td>GET</td><td><code>/api/whoami</code></td><td>当前账号接入状态（见<a href="#account">账号系统</a>）</td></tr>
     <tr><td>GET</td><td><code>/api/timeline</code></td><td>版本目录，倒序带变动摘要（见<a href="#replay">版本回放</a>）</td></tr>
+    <tr><td>GET</td><td><code>/api/ops</code></td><td>操作审计，谁下发了什么指令（见<a href="#ops">操作审计</a>）</td></tr>
     <tr><td>GET / POST</td><td><code>/api/grants</code></td><td>AI 接入授权列表 / 签发 / 撤销（见<a href="#grant">AI 接入授权</a>）</td></tr>
     <tr><td>GET</td><td><code>/api/health</code></td><td>会话列表与闸门状态</td></tr>
   </table>
@@ -221,6 +223,13 @@ data/&lt;session&gt;/shot-N.png        # 仅在调用 screenshot 时产生</code
   <p>采集时追加一行轻量索引到 <code>timeline.jsonl</code>（版本、时间、标题、节点数、变动摘要）；<code>GET /api/timeline?limit=80</code> 按倒序返回目录。旧存档目录没有索引时会自动从 <code>rev-*.json</code> 懒迁移。该接口属只读范围，受 <code>x-grant</code> 的空间与 <code>read</code> 限制。</p>
   <p>工作台「版本回放」tab 列出各版，点任一版把该版 HTML 塞进同一个禁脚本 iframe：<b>只读回放，点击与输入都不回传服务器</b>；服务器侧继续变动也不会把回放冲掉，点「回到最新」恢复实时模式。</p>
   <p>AI 侧对应 <code>ib_timeline</code>（查目录）与 <code>ib_replay</code>（取某一版完整 HTML）。<code>ib_replay</code> 复用 <code>/api/archive?rev=N</code>，不新增存档格式。</p>
+
+  <h2 id="ops">操作审计</h2>
+  <p class="lead">想知道 AI 拿着授权具体做了什么，不用猜。</p>
+  <p><code>ops.jsonl</code> 记录指令级行为，和 <code>timeline.jsonl</code>（页面变成什么样）互补：来源（<code>session</code> 人 / <code>grant</code> AI 及授权名）、指令内容、成功与否、返回摘要、产生的版本号、耗时。<code>/api/open</code>、<code>/api/command</code>、<code>/api/line</code> 成功与失败都记。</p>
+  <pre><code>GET /api/ops?limit=60&amp;space=default</code></pre>
+  <p>按时间倒序返回。属只读接口：委托令牌只能查自己被授权空间内的记录，<code>?space=</code> 越界返回 403。每次委托调用成功会更新授权的 <code>last_used</code>，授权列表会显示「用过 / 未用过」，方便发现长期闲置的授权并撤销。</p>
+  <p>工作台侧栏「最近操作」区分「你」和「AI · 授权名」；AI 侧对应 <code>ib_ops</code> 工具，可自查刚下发过什么。</p>
 
   <h2 id="verify">验收</h2>
   <pre><code>pip install requests websocket-client playwright

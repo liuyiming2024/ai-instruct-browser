@@ -55,6 +55,12 @@ main { display:grid; grid-template-columns: 1fr 360px; gap:10px; padding:10px; h
 .rv .rt small { color:#6b7280; font-size:11px; }
 .rv .rs { font-size:11px; color:#6b7280; white-space:nowrap; }
 .rhead { color:#6b7280; font-size:12px; margin-bottom:8px; }
+.opslist { padding:0 10px 10px; font-size:11px; max-height:190px; overflow:auto; }
+.orow { display:flex; gap:8px; align-items:baseline; padding:5px 0; border-bottom:1px solid var(--line); }
+.orow .ot { color:var(--dim); font-size:10px; white-space:nowrap; }
+.orow .ov { color:var(--acc); white-space:nowrap; font-size:10px; }
+.orow .oa { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.orow.bad .oa { color:var(--del); }
 .grantform { display:flex; gap:6px; padding:8px 10px; flex-wrap:wrap; align-items:center; }
 .grantform input { flex:1; min-width:110px; }
 .grantform select { font-size:11px; padding:6px 4px; }

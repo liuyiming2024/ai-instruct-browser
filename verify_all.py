@@ -218,6 +218,10 @@ with sync_playwright() as p:
           pg.locator('#gNew').count() == 1 and pg.locator('#gScope').count() == 1
           and pg.locator('.grow').count() >= 1,
           pg.locator('#grantInfo').inner_text())
+    pg.wait_for_function("() => document.querySelectorAll('.orow').length >= 3", timeout=15000)
+    check('工作台显示人和 AI 的最近操作',
+          pg.locator('#opslist').count()==1 and pg.locator('.orow').count()>=3,
+          'rows=%d'%pg.locator('.orow').count())
     check('本地模拟视图默认展示', pg.locator('#mirrorWrap').is_visible())
     pg.wait_for_function("() => document.querySelector('#mirror')?.srcdoc?.length > 200", timeout=15000)
     srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")
@@ -331,7 +335,8 @@ tl = mc(2, 'tools/list')
 names = [t['name'] for t in tl.get('result',{}).get('tools',[])]
 check('MCP tools/list 暴露完整指令工具',
       all(x in names for x in ('ib_open','ib_snapshot','ib_line','ib_click','ib_type',
-                               'ib_state','ib_archive','ib_timeline','ib_replay','ib_whoami')), names)
+                               'ib_state','ib_archive','ib_timeline','ib_replay',
+                               'ib_ops','ib_whoami')), names)
 _, snap = mt(3, 'ib_snapshot')
 check('MCP ib_snapshot 给出可读快照与 ref 文案',
       isinstance(snap, dict) and snap.get('rev') and
@@ -350,6 +355,10 @@ rv = tlv.get('versions',[{}])[-1].get('rev', 1) if isinstance(tlv, dict) else 1
 _, rp = mt(12, 'ib_replay', {'rev':rv})
 check('MCP ib_replay 取回历史完整 HTML',
       isinstance(rp, dict) and len(rp.get('html',''))>100, str(rp)[:120])
+_, opv = mt(13, 'ib_ops', {'limit':20})
+check('MCP ib_ops 给出操作审计',
+      isinstance(opv, dict) and opv.get('ok') and len(opv.get('ops',[]))>=3,
+      str(opv)[:160])
 _, who = mt(5, 'ib_whoami')
 check('MCP 标明委托接入方式', isinstance(who,dict) and who.get('via')=='grant', str(who)[:150])
 mp.stdin.close(); mp.terminate()
@@ -382,6 +391,30 @@ check('MCP 坏参数后进程仍存活可继续服务',
       len(res_after.get('result', {}).get('tools', [])) >= 8,
       str(res_after)[:120])
 mp4.stdin.close(); mp4.terminate()
+
+# ---- 操作审计：谁下发了什么指令，而不只是页面变成什么样 ----
+opsv = requests.get(B+'/api/ops?limit=80',timeout=10).json()
+check('GET /api/ops 返回操作审计',
+      opsv.get('ok') and opsv.get('total',0) >= 5
+      and all(('action' in o and 'via' in o and 'rev' in o) for o in opsv['ops']),
+      'total=%s'%opsv.get('total'))
+check('审计能区分人和 AI，且带授权标识',
+      any(o['via']=='session' for o in opsv['ops'])
+      and any(o['via']=='grant' and o.get('grant_id') for o in opsv['ops']),
+      str([(o['via'],o['action'][:20]) for o in opsv['ops'][:6]]))
+check('审计按时间倒序且记录结果',
+      opsv['ops'][0]['ts'] >= opsv['ops'][-1]['ts']
+      and all('ok' in o and 'elapsed' in o for o in opsv['ops']))
+gl = requests.get(B+'/api/grants',timeout=10).json()['grants']
+check('授权列表带最后使用时间',
+      any(g.get('last_used_human') for g in gl), str(gl)[:160])
+rg = requests.post(B+'/api/grants', json={'action':'create','label':'审计只读',
+                     'spaces':['default'],'scope':'read','days':1}, timeout=15).json()['grant']
+check('只读授权可查本空间审计',
+      requests.get(B+'/api/ops',headers={'x-grant':rg['token']},timeout=10).json().get('ok') is True)
+check('只读授权越界查别的空间被拒',
+      requests.get(B+'/api/ops?space=space2',headers={'x-grant':rg['token']},timeout=10).status_code==403)
+requests.post(B+'/api/grants', json={'action':'revoke','id':rg['id']}, timeout=10)
 
 # 连接 AI 子页：静态生成配置，不上传任何输入
 cn = requests.get(B+'/connect',timeout=10)

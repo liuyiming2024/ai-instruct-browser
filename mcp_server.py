@@ -164,6 +164,12 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "rev": {"type": "integer", "description": "版本号，来自 ib_timeline"}},
          "required": ["rev"]}},
+    {"name": "ib_ops",
+     "description": "查看最近的操作记录：谁（人或哪张授权）、下发了什么指令、结果、产生的版本号。"
+                    "怀疑某一步没生效或想核对 AI 做过什么时用。",
+     "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "最多返回几条，默认 60"},
+         "space": {"type": "string", "description": "只看某个空间；委托令牌只能看授权内的空间"}}}},
     {"name": "ib_whoami",
      "description": "查看当前接入方式、归属账号、授权范围与有效期。",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -212,6 +218,12 @@ def call_tool(name, args):
         if rv:
             p["rev"] = rv
         ok, d = api("GET", "/api/archive", params=p)
+    elif name == "ib_ops":
+        lim = to_int(args.get("limit"), 60)
+        p = {"session": SPACE, "limit": max(1, min(lim, 200))}
+        if args.get("space"):
+            p["space"] = args["space"]
+        ok, d = api("GET", "/api/ops", params=p)
     elif name == "ib_whoami":
         ok, d = api("GET", "/api/whoami")
     else:

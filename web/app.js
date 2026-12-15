@@ -345,6 +345,7 @@ function send(line) {
         renderMeta();
       }
       renderMirror();
+      loadOps();
     }
   }).catch(e => { $('#cmdout').textContent = 'ERROR ' + e; });
 }
@@ -423,6 +424,34 @@ function initAccount() {
   };
 }
 
+/* ---------------- 最近操作（人和 AI 的每一步） ---------------- */
+function loadOps() {
+  return req(API('/api/ops?limit=40')).then(r => r.json()).then(d => {
+    const box = $('#opslist');
+    const rows = (d.ops || []).slice(0, 40);
+    box.innerHTML = '';
+    $('#opsInfo').textContent = (d.total || 0) + ' 条记录';
+    if (!rows.length) { box.textContent = '尚无操作记录。'; return; }
+    rows.forEach(o => {
+      const row = document.createElement('div');
+      row.className = 'orow' + (o.ok ? '' : ' bad');
+      const t = document.createElement('span');
+      t.className = 'ot'; t.textContent = (o.ts_human || '').slice(11) || '—';
+      const v = document.createElement('span');
+      v.className = 'ov';
+      v.textContent = o.via === 'grant' ? ('AI · ' + (o.grant_label || o.grant_id || '接入'))
+                                        : '你';
+      const a = document.createElement('span');
+      a.className = 'oa';
+      a.textContent = (o.action || '') + (o.rev ? ('  → rev ' + o.rev) : '') +
+        (o.ok ? '' : ('  ' + (o.out || '失败')));
+      a.title = (o.out || '') + ' · ' + (o.ts_human || '');
+      row.append(t, v, a);
+      box.appendChild(row);
+    });
+  }).catch(() => {});
+}
+
 /* ---------------- AI 接入授权 ----------------
  * 签发的是委托令牌，不是主站账号会话：可限空间、限只读、限期限、随时撤销。 */
 function loadGrants() {
@@ -440,7 +469,9 @@ function loadGrants() {
       m.className = 'gm';
       m.textContent = (g.scope === 'read' ? '只读' : '可操作') + ' · ' +
         ((g.spaces || []).join(',') || '*') + ' · ' +
-        new Date(g.exp * 1000).toLocaleDateString() + (g.active ? '' : ' 已过期');
+        (g.last_used_human ? ('用过 ' + g.last_used_human.slice(5, 16))
+                           : '未用过') +
+        (g.active ? '' : ' · 已过期');
       const btn = document.createElement('button');
       btn.textContent = '撤销';
       btn.onclick = () => req('/api/grants', {
@@ -496,6 +527,7 @@ function initGrants() {
 
 initAccount();
 initGrants();
+loadOps();
 loadFull().then(connectStream).catch(e => {
   const m = String(e && e.message || e);
   if (m.startsWith('NEED_LOGIN:')) {
