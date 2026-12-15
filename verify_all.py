@@ -127,6 +127,22 @@ check('时间线按版本倒序且带节点数/变动摘要',
       and all(('nodes' in v and 'title' in v and 'summary' in v) for v in tl['versions']),
       str(tl['versions'][0])[:150])
 
+# 版本比对：发布页承诺「可比对」，这里兑现
+cv = requests.get(B+'/api/compare?a=1', timeout=10).json()
+check('GET /api/compare 比对任意两版',
+      cv.get('ok') and cv.get('a')==1 and cv.get('b')>=3
+      and isinstance(cv.get('diff',{}).get('changes'), list)
+      and len(cv['diff']['changes'])>0, cv.get('summary'))
+check('比对结果带节点级增删与字段变化',
+      any(x['op']=='add' for x in cv['diff']['changes'])
+      and any('key' in x for x in cv['diff']['changes']),
+      str(cv['diff']['changes'][:2])[:180])
+cv2 = requests.get(B+'/api/compare?a=1&b=1', timeout=10).json()
+check('同一版本互比为零变动', cv2.get('ok') and cv2['diff']['changes']==[],
+      cv2.get('summary'))
+check('比对不存在版本返回 404 JSON',
+      requests.get(B+'/api/compare?a=999999',timeout=10).status_code==404)
+
 # SSE
 sse = []; ready = threading.Event()
 def listen():
@@ -186,6 +202,18 @@ check('whoami 标明是委托接入', wi.get('via')=='grant' and wi.get('grant',
 check('授权列表不泄露令牌摘要',
       all('hash' not in x and 'token' not in x for x in
           requests.get(B+'/api/grants',timeout=10).json()['grants']))
+# 暂停/恢复：临时收回但保留，与永久撤销区分
+pr = requests.post(B+'/api/grants', json={'action':'pause','id':g['grant']['id']}, timeout=10).json()
+check('可暂停一张接入授权', pr.get('ok') and pr.get('updated')==1 and pr.get('paused'))
+r = requests.get(B+'/api/state',headers=GH,timeout=10)
+check('暂停后立即失效且给出专门错误',
+      r.status_code==401 and 'paused' in r.json().get('error',''), r.text[:120])
+check('授权列表标出暂停状态',
+      any(x.get('paused') for x in requests.get(B+'/api/grants',timeout=10).json()['grants']))
+rr = requests.post(B+'/api/grants', json={'action':'resume','id':g['grant']['id']}, timeout=10).json()
+check('可恢复已暂停的授权', rr.get('ok') and rr.get('paused') is False)
+check('恢复后令牌重新可用',
+      requests.get(B+'/api/state',headers=GH,timeout=10).status_code==200)
 requests.post(B+'/api/grants', json={'action':'revoke','id':g['grant']['id']}, timeout=10)
 r = requests.get(B+'/api/state',headers=GH,timeout=10)
 check('撤销立即生效，且不得回落本机模式',
@@ -218,6 +246,9 @@ with sync_playwright() as p:
           pg.locator('#gNew').count() == 1 and pg.locator('#gScope').count() == 1
           and pg.locator('.grow').count() >= 1,
           pg.locator('#grantInfo').inner_text())
+    check('工作台授权可暂停/恢复而不必撤销',
+          any(x in pg.locator('#grantList').inner_text() for x in ('暂停','恢复')),
+          pg.locator('#grantList').inner_text()[:120])
     pg.wait_for_function("() => document.querySelectorAll('.orow').length >= 3", timeout=15000)
     check('工作台显示人和 AI 的最近操作',
           pg.locator('#opslist').count()==1 and pg.locator('.orow').count()>=3,
@@ -262,6 +293,12 @@ with sync_playwright() as p:
     pg.wait_for_function("() => document.querySelectorAll('.rv').length >= 3", timeout=15000)
     check('版本回放列表可打开', pg.locator('#replay').is_visible()
           and pg.locator('.rv').count() >= 3, 'rows=%d'%pg.locator('.rv').count())
+    pg.locator('.rv').last.locator('button', has_text='对比最新').click()
+    pg.wait_for_function("() => document.querySelector('.cmpbox') !== null", timeout=15000)
+    check('回放列表可对比该版与最新',
+          pg.locator('.cmpbox .ch').count()==1 and pg.locator('.crow').count()>=1
+          and 'rev ' in pg.locator('.cmpbox .ch').inner_text(),
+          pg.locator('.cmpbox .ch').inner_text())
     pg.locator('.rv').nth(1).click()
     pg.wait_for_function("() => document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
     check('回放渲染历史完整页面且显示回到最新',
@@ -336,7 +373,7 @@ names = [t['name'] for t in tl.get('result',{}).get('tools',[])]
 check('MCP tools/list 暴露完整指令工具',
       all(x in names for x in ('ib_open','ib_snapshot','ib_line','ib_click','ib_type',
                                'ib_state','ib_archive','ib_timeline','ib_replay',
-                               'ib_ops','ib_whoami')), names)
+                               'ib_ops','ib_compare','ib_whoami')), names)
 _, snap = mt(3, 'ib_snapshot')
 check('MCP ib_snapshot 给出可读快照与 ref 文案',
       isinstance(snap, dict) and snap.get('rev') and
@@ -355,6 +392,10 @@ rv = tlv.get('versions',[{}])[-1].get('rev', 1) if isinstance(tlv, dict) else 1
 _, rp = mt(12, 'ib_replay', {'rev':rv})
 check('MCP ib_replay 取回历史完整 HTML',
       isinstance(rp, dict) and len(rp.get('html',''))>100, str(rp)[:120])
+_, cpv = mt(14, 'ib_compare', {'a':1})
+check('MCP ib_compare 比对两版并给出差异',
+      isinstance(cpv, dict) and cpv.get('ok') and len(cpv.get('diff',{}).get('changes',[]))>=1,
+      str(cpv)[:160])
 _, opv = mt(13, 'ib_ops', {'limit':20})
 check('MCP ib_ops 给出操作审计',
       isinstance(opv, dict) and opv.get('ok') and len(opv.get('ops',[]))>=3,

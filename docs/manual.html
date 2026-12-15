@@ -103,7 +103,7 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...</code
   <ul>
     <li>绑定签发账号，令牌本身只是一串随机数（<code>ibg_...</code>），不含 uid；磁盘上只存 sha256 摘要。</li>
     <li>可限定<b>可见空间</b>、<b>动作范围</b>（<code>read</code> 只读 / <code>act</code> 可操作）、<b>有效期</b>（1 天～1 年）。</li>
-    <li>随时可撤销，只影响这一把，不碰主站账号会话。</li>
+    <li>随时可<b>暂停</b>或撤销：暂停是临时收回，恢复后原令牌继续有效；撤销永久失效，只影响这一把，不碰主站账号会话。</li>
     <li>委托令牌不能签发或查看别的授权；过期/撤销/伪造一律 401，且不会回落成未授权的本机访问。</li>
   </ul>
 
@@ -114,7 +114,9 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...</code
   <pre><code>GET  /api/grants                     # 本账号的授权列表（不含令牌与摘要）
 POST /api/grants {"action":"create","label":"我的助手",
        "spaces":["default"],"scope":"read","days":30}   # 返回 token，仅此一次
-POST /api/grants {"action":"revoke","id":"g..."}        # 撤销</code></pre>
+POST /api/grants {"action":"pause","id":"g..."}         # 暂停（可恢复）
+POST /api/grants {"action":"resume","id":"g..."}        # 恢复
+POST /api/grants {"action":"revoke","id":"g..."}        # 撤销（永久）</code></pre>
   <p>AI 调用时把令牌放在 <code>x-grant</code> 头；服务端按令牌问出归属账号，<b>不接受调用方自报账号</b>。</p>
   <pre><code>curl -H 'x-grant: ibg_...' https://&lt;服务&gt;/api/state?full=1
 curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
@@ -124,7 +126,7 @@ curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
     <tr><td><code>read</code></td><td><code>/api/state</code> <code>/api/stream</code> <code>/api/archive</code> <code>/api/health</code> <code>/api/whoami</code></td></tr>
     <tr><td><code>act</code></td><td>上述全部 + <code>/api/open</code> <code>/api/command</code> <code>/api/line</code></td></tr>
   </table>
-  <p>越界返回 403（<code>read-only grant</code> / <code>space not granted</code>），撤销后返回 401 <code>invalid or revoked grant</code>。<code>/api/whoami</code> 会标明 <code>via: grant</code> 及当前授权范围。</p>
+  <p>越界返回 403（<code>read-only grant</code> / <code>space not granted</code>），暂停返回 401 <code>grant paused</code>，撤销/过期/伪造返回 401 <code>invalid or revoked grant</code>。<code>/api/whoami</code> 会标明 <code>via: grant</code> 及当前授权范围。</p>
   <div class="note"><b>部署提示</b>：授权存于 <code>data/&lt;uid&gt;/grants.json</code>。免费主机若磁盘非持久（如 HF Spaces 免费档），重启后授权与页面存档都会丢，需要重新签发。</div>
 
   <h2 id="mcp">AI 直接接入（MCP）</h2>
@@ -154,6 +156,7 @@ curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
     <tr><td><code>ib_state</code> / <code>ib_archive</code></td><td>增量变动 / 完整存档（含 HTML）</td></tr>
     <tr><td><code>ib_timeline</code> / <code>ib_replay</code></td><td>版本目录 / 取回某历史版完整页面</td></tr>
     <tr><td><code>ib_ops</code></td><td>最近操作审计（人或 AI、指令、结果、版本）</td></tr>
+    <tr><td><code>ib_compare</code></td><td>比对任意两版存档的节点级差异</td></tr>
     <tr><td><code>ib_whoami</code></td><td>当前接入方式与授权范围</td></tr>
   </table>
   <p>推荐循环：<code>ib_snapshot</code> 读 <code>interactive</code> 里的编号 → <code>ib_click</code> / <code>ib_type</code> → 看返回里的新版本与变动。<code>ib_snapshot</code> 会把 <code>nodes</code> 里的按钮文字补进列表，否则 AI 只看到 <code>e1 button</code> 不知道能点什么。401/403 会翻成人话提示（令牌被撤销、只读授权不能操作等）。</p>
@@ -170,6 +173,7 @@ curl -X POST -H 'x-grant: ibg_...' -H 'Content-Type: application/json' \
     <tr><td>GET</td><td><code>/api/whoami</code></td><td>当前账号接入状态（见<a href="#account">账号系统</a>）</td></tr>
     <tr><td>GET</td><td><code>/api/timeline</code></td><td>版本目录，倒序带变动摘要（见<a href="#replay">版本回放</a>）</td></tr>
     <tr><td>GET</td><td><code>/api/ops</code></td><td>操作审计，谁下发了什么指令（见<a href="#ops">操作审计</a>）</td></tr>
+    <tr><td>GET</td><td><code>/api/compare</code></td><td>两版存档的节点级差异（见<a href="#replay">版本回放</a>）</td></tr>
     <tr><td>GET / POST</td><td><code>/api/grants</code></td><td>AI 接入授权列表 / 签发 / 撤销（见<a href="#grant">AI 接入授权</a>）</td></tr>
     <tr><td>GET</td><td><code>/api/health</code></td><td>会话列表与闸门状态</td></tr>
   </table>
@@ -222,7 +226,9 @@ data/&lt;session&gt;/shot-N.png        # 仅在调用 screenshot 时产生</code
   <p class="lead">每一版都是一份完整页面，所以「回看」不需要额外录屏。</p>
   <p>采集时追加一行轻量索引到 <code>timeline.jsonl</code>（版本、时间、标题、节点数、变动摘要）；<code>GET /api/timeline?limit=80</code> 按倒序返回目录。旧存档目录没有索引时会自动从 <code>rev-*.json</code> 懒迁移。该接口属只读范围，受 <code>x-grant</code> 的空间与 <code>read</code> 限制。</p>
   <p>工作台「版本回放」tab 列出各版，点任一版把该版 HTML 塞进同一个禁脚本 iframe：<b>只读回放，点击与输入都不回传服务器</b>；服务器侧继续变动也不会把回放冲掉，点「回到最新」恢复实时模式。</p>
-  <p>AI 侧对应 <code>ib_timeline</code>（查目录）与 <code>ib_replay</code>（取某一版完整 HTML）。<code>ib_replay</code> 复用 <code>/api/archive?rev=N</code>，不新增存档格式。</p>
+  <h3>比对两版</h3>
+  <p>列表每行有「对比最新」：<code>GET /api/compare?a=N&amp;b=M</code>（<code>b</code> 缺省为最新版）复用 <code>diff_states</code> 做节点级比对，列出新增、删除与字段变化；同一版互比为零变动，版本不存在返回 404。属只读接口，受授权空间约束。</p>
+  <p>AI 侧对应 <code>ib_timeline</code>（查目录）、<code>ib_replay</code>（取某一版完整 HTML）、<code>ib_compare</code>（确认某步到底改了什么）。<code>ib_replay</code> 复用 <code>/api/archive?rev=N</code>，不新增存档格式。</p>
 
   <h2 id="ops">操作审计</h2>
   <p class="lead">想知道 AI 拿着授权具体做了什么，不用猜。</p>

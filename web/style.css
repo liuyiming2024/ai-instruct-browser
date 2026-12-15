@@ -55,6 +55,13 @@ main { display:grid; grid-template-columns: 1fr 360px; gap:10px; padding:10px; h
 .rv .rt small { color:#6b7280; font-size:11px; }
 .rv .rs { font-size:11px; color:#6b7280; white-space:nowrap; }
 .rhead { color:#6b7280; font-size:12px; margin-bottom:8px; }
+.rv button { font-size:10px; padding:2px 6px; }
+.cmpbox { background:#f6f8fb; border:1px solid #dfe6f0; border-radius:6px;
+          padding:8px 10px; margin:0 0 10px; }
+.cmpbox .ch { font-size:12px; font-weight:600; color:#1f4d8f; margin-bottom:6px; }
+.crow { font:11px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,"WenQuanYi Micro Hei",monospace;
+        overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.crow.add { color:#16794a; } .crow.remove { color:#b0413e; } .crow.change { color:#6b5a35; }
 .opslist { padding:0 10px 10px; font-size:11px; max-height:190px; overflow:auto; }
 .orow { display:flex; gap:8px; align-items:baseline; padding:5px 0; border-bottom:1px solid var(--line); }
 .orow .ot { color:var(--dim); font-size:10px; white-space:nowrap; }

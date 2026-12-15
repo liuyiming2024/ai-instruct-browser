@@ -60,7 +60,10 @@ def api(method, path, **kw):
         if r.status_code >= 400:
             hint = ""
             if r.status_code == 401:
-                hint = "（令牌无效/已撤销/已过期；请让账号持有者在工作台重新签发）"
+                if "paused" in str(d.get("error", "")):
+                    hint = "（该接入已被暂停，请让账号持有者在工作台点「恢复」）"
+                else:
+                    hint = "（令牌无效/已撤销/已过期；请让账号持有者在工作台重新签发）"
             elif r.status_code == 403:
                 hint = "（超出授权范围：只读授权不能操作，或访问了未授权的空间）"
             return False, "%s %s" % (d.get("error", "HTTP %d" % r.status_code), hint)
@@ -164,6 +167,13 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "rev": {"type": "integer", "description": "版本号，来自 ib_timeline"}},
          "required": ["rev"]}},
+    {"name": "ib_compare",
+     "description": "比对任意两版页面存档，列出新增/删除/变化的节点与字段。"
+                    "b 缺省为最新版。想确认某次操作到底改了什么时用。",
+     "inputSchema": {"type": "object", "properties": {
+         "a": {"type": "integer", "description": "起始版本号，来自 ib_timeline"},
+         "b": {"type": "integer", "description": "目标版本号，缺省为最新版"}},
+         "required": ["a"]}},
     {"name": "ib_ops",
      "description": "查看最近的操作记录：谁（人或哪张授权）、下发了什么指令、结果、产生的版本号。"
                     "怀疑某一步没生效或想核对 AI 做过什么时用。",
@@ -218,6 +228,12 @@ def call_tool(name, args):
         if rv:
             p["rev"] = rv
         ok, d = api("GET", "/api/archive", params=p)
+    elif name == "ib_compare":
+        p = {"session": SPACE, "a": to_int(args.get("a"), 0)}
+        bv = to_int(args.get("b"), 0)
+        if bv:
+            p["b"] = bv
+        ok, d = api("GET", "/api/compare", params=p)
     elif name == "ib_ops":
         lim = to_int(args.get("limit"), 60)
         p = {"session": SPACE, "limit": max(1, min(lim, 200))}

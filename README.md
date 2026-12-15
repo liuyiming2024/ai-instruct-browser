@@ -84,7 +84,8 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 - `capture()` 追加一行轻量索引到 `data/<uid>/<name>/timeline.jsonl`（版本、时间、标题、节点数、变动摘要），不反复读大存档；旧目录没有索引时 `/api/timeline` 会从 `rev-*.json` 懒迁移。
 - `GET /api/timeline?limit=80` 按倒序返回版本目录，属只读接口，受 `x-grant` 的空间与 `read` 范围约束。
 - 工作台「版本回放」tab 列出版本，点任一版把该版 HTML 塞进同一个禁脚本 iframe：**只读回放，点击/输入都不回传**；服务器侧继续变动也不会把回放冲掉，点「回到最新」恢复实时模式。
-- MCP 工具 `ib_timeline` / `ib_replay` 让 AI 也能查历史、取回某一版完整 HTML。
+- 列表每行「对比最新」调 `GET /api/compare?a=N&b=M`（`b` 缺省为最新版），复用 `diff_states` 对两份存档做节点级比对，列出新增/删除/字段变化；同一版互比为零变动，不存在的版本回 404。属只读接口。
+- MCP 工具 `ib_timeline` / `ib_replay` / `ib_compare` 让 AI 也能查历史、取回某一版完整 HTML、确认某步到底改了什么。
 
 ## AI 直接接入（MCP）
 
@@ -117,6 +118,7 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 | `ib_state` / `ib_archive` | 增量变动 / 完整存档 |
 | `ib_timeline` / `ib_replay` | 版本目录 / 取回某历史版完整页面 |
 | `ib_ops` | 最近操作审计（人或 AI、指令、结果、版本） |
+| `ib_compare` | 比对任意两版存档的节点级差异 |
 | `ib_whoami` | 当前接入方式与授权范围 |
 
 只做协议转换：不复制浏览器逻辑、不复制账号逻辑、不落存档；归属与范围全由服务端按 `x-grant` 判定。401/403 会翻成 AI 看得懂的提示（令牌被撤销、只读授权不能操作等）。`ib_snapshot` 会把 `nodes` 里的按钮文字补进 `interactive`，否则 AI 只看到 `e1 button` 根本不知道能点什么。
@@ -147,6 +149,8 @@ curl -X POST localhost:8765/api/grants -H 'Content-Type: application/json' \
 | --- | --- |
 | `read` | `state` / `stream` / `archive` / `health` / `whoami` |
 | `act` | 上述 + `open` / `command` / `line` |
+
+`POST /api/grants {"action":"pause"|"resume","id":"g..."}` 可**暂时收回**一张授权而不删除它，之后再点「恢复」原令牌继续有效。暂停期间该令牌返回 401 `grant paused`（与 `invalid or revoked grant` 区分开，AI 客户端能看懂），撤销仍是永久失效。授权列表与工作台显示「暂停 / 恢复 / 已暂停」，配合「用过 / 未用过」可及时发现闲置或可疑接入。
 
 `GET /api/grants` 列本账号授权（不返回令牌与摘要）。越界 403（`read-only grant` / `space not granted`）；委托令牌不能管理授权；撤销/过期/伪造一律 401 `invalid or revoked grant`，**且不会回落成未授权的本机访问**——否则撤销等于没撤销。`/api/whoami` 会标明 `via: grant` 与范围。工作台侧栏「AI 接入授权」可直接签发、复制、撤销。
 
@@ -207,6 +211,7 @@ curl -X POST localhost:8765/api/open -H 'Content-Type: application/json' \
 | GET | `/api/archive?rev=N` | 取任一版本的完整存档 JSON（含 HTML） |
 | GET | `/api/timeline?limit=80` | 版本目录（倒序、带变动摘要），见「版本时间线与回放」 |
 | GET | `/api/ops?limit=60` | 操作审计（谁下发了什么指令），见「操作审计」 |
+| GET | `/api/compare?a=N&b=M` | 两版存档的节点级差异，见「版本时间线与回放」 |
 | GET | `/api/whoami` | 当前账号接入状态（见「账号系统」） |
 | GET | `/api/health` | 会话列表与闸门状态 |
 

@@ -815,7 +815,7 @@ def identity(tok):
 
 ACT_PATHS = {"/api/open", "/api/command", "/api/line"}
 READ_PATHS = {"/api/state", "/api/stream", "/api/archive", "/api/timeline",
-              "/api/ops", "/api/health", "/api/whoami"}
+              "/api/compare", "/api/ops", "/api/health", "/api/whoami"}
 GRANT_LOCK = threading.Lock()
 
 
@@ -871,10 +871,16 @@ def grant_resolve(tok):
         return None
     for uid in dirs:
         for g in grants_load(uid):
-            if g.get("hash") == h and g.get("exp", 0) > time.time():
-                return {"uid": uid, "spaces": g.get("spaces") or ["*"],
-                        "scope": g.get("scope", "act"), "id": g.get("id"),
-                        "exp": g.get("exp")}
+            if g.get("hash") != h:
+                continue
+            base = {"uid": uid, "spaces": g.get("spaces") or ["*"],
+                    "scope": g.get("scope", "act"), "id": g.get("id"),
+                    "exp": g.get("exp")}
+            if g.get("exp", 0) <= time.time():
+                return None
+            if g.get("paused"):
+                return dict(base, paused=True)
+            return base
     return None
 
 
@@ -947,7 +953,8 @@ def grant_public(g):
     return {"id": g.get("id"), "label": g.get("label"), "spaces": g.get("spaces"),
             "scope": g.get("scope"), "exp": g.get("exp"), "created": g.get("created"),
             "last_used": g.get("last_used"), "last_used_human": g.get("last_used_human"),
-            "active": g.get("exp", 0) > time.time()}
+            "paused": bool(g.get("paused")),
+            "active": g.get("exp", 0) > time.time() and not g.get("paused")}
 
 
 # ----------------------------------------------------------------- HTTP
@@ -994,6 +1001,12 @@ class Handler(BaseHTTPRequestHandler):
         """当前账号上下文。uid 只从身份服务或委托令牌来，前端传什么都覆盖不了。"""
         supplied = self.headers.get("x-grant")
         g = grant_resolve(supplied)
+        if g and g.get("paused"):
+            # 暂停 = 暂时收回但保留，可随时恢复；与撤销区分开便于 AI 看懂
+            return {"uid": None, "grant": None, "ok": False,
+                    "grant_error": "paused", "grant_paused": True,
+                    "ident": {"ok": False, "id": None, "nick": None,
+                              "role": None, "status": None}}
         if g:
             return {"uid": g["uid"], "grant": g, "ok": True, "grant_error": False,
                     "ident": {"ok": True, "id": g["uid"], "nick": "AI 接入",
@@ -1030,6 +1043,8 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _need_login(self, bad_grant=False):
+        if bad_grant == "paused":
+            return self._send({"ok": False, "error": "grant paused"}, 401)
         if bad_grant:
             return self._send({"ok": False,
                                "error": "invalid or revoked grant"}, 401)
@@ -1131,11 +1146,36 @@ class Handler(BaseHTTPRequestHandler):
                                "rev": s.rev, "total": len(rows),
                                "versions": rows[-limit:][::-1]})
 
+        if p == "/api/compare":
+            s = get_session(uid, want)
+            a = to_int((q.get("a") or ["0"])[0], 0)
+            b = to_int((q.get("b") or ["0"])[0], 0) or s.rev
+            def load(rev):
+                path = os.path.join(s.dir, "rev-%06d.json" % rev)
+                if not os.path.exists(path):
+                    return None
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        return json.load(f)
+                except Exception:
+                    return None
+            sa, sb = load(a), load(b)
+            if not sa or not sb:
+                return self._send({"ok": False, "error": "rev not found"}, 404)
+            d = diff_states(sa, sb)
+            return self._send({"ok": True, "session": safe_name(want),
+                               "a": a, "b": b, "diff": d,
+                               "summary": d["summary"],
+                               "a_title": sa.get("title"), "b_title": sb.get("title"),
+                               "a_url": sa.get("url"), "b_url": sb.get("url")})
+
         if p == "/api/ops":
             limit = max(1, min(to_int((q.get("limit") or ["60"])[0], 60), 200))
             space = (q.get("space") or [None])[0]
             sp = ctx["grant"]["spaces"] if ctx["grant"] else ["*"]
-            if ctx["grant"] and "*" not in sp and (not space or space not in sp):
+            # 未指定 space：ops_load 已按授权空间集合过滤，直接收窄即可；
+            # 只有显式指定了一个授权外的空间才拒绝。
+            if ctx["grant"] and space and "*" not in sp and space not in sp:
                 return self._send({"ok": False, "error": "space not granted"}, 403)
             rows = ops_load(uid, sp, limit, space)
             return self._send({"ok": True, "account": uid,
@@ -1234,6 +1274,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p == "/api/grants" and allowed:
                 with GRANT_LOCK:
+                    if b.get("action") in ("pause", "resume"):
+                        rows = grants_load(uid)
+                        hit = 0
+                        for x in rows:
+                            if x.get("id") == b.get("id"):
+                                x["paused"] = (b["action"] == "pause")
+                                hit += 1
+                        grants_save(uid, rows)
+                        return self._send({"ok": True, "updated": hit,
+                                           "paused": b["action"] == "pause"})
                     if b.get("action") == "revoke":
                         rows = grants_load(uid)
                         left = [x for x in rows if x.get("id") != b.get("id")]
@@ -1243,8 +1293,10 @@ class Handler(BaseHTTPRequestHandler):
                         spaces = b.get("spaces") or ["*"]
                         if isinstance(spaces, str):
                             spaces = [spaces]
+                        # '*' 是「全部空间」通配符，不能被 safe_name 洗成 default，
+                        # 否则选「全部空间」实际只授权了一个空间。
                         g = grant_new(uid, b.get("label"),
-                                      [safe_name(x) for x in spaces] or ["*"],
+                                      [(x if x == "*" else safe_name(x)) for x in spaces] or ["*"],
                                       b.get("scope"), b.get("days"))
                         return self._send({"ok": True, "grant": g})
                 return self._send({"ok": False, "error": "unknown action"}, 400)

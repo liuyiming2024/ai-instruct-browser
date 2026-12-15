@@ -201,7 +201,42 @@ function renderTimeline() {
       const s = document.createElement('span');
       s.className = 'rs';
       s.textContent = (v.nodes || 0) + ' 节点 · ' + (v.summary || '首次采集');
-      row.append(n, t, s);
+      const cmp = document.createElement('button');
+      cmp.textContent = '对比最新';
+      cmp.onclick = e => {
+        e.stopPropagation();
+        req(API('/api/compare?a=' + v.rev)).then(r => r.json()).then(c => {
+          let out = box.querySelector('.cmpbox');
+          if (!out) {
+            out = document.createElement('div');
+            out.className = 'cmpbox';
+            box.insertBefore(out, head.nextSibling);
+          }
+          out.innerHTML = '';
+          const h = document.createElement('div');
+          h.className = 'ch';
+          h.textContent = 'rev ' + (c.a || v.rev) + ' → rev ' + (c.b || '最新') +
+            ' · ' + (c.summary || '无变动');
+          out.appendChild(h);
+          for (const ch of (c.diff && c.diff.changes || []).slice(0, 40)) {
+            const cr = document.createElement('div');
+            cr.className = 'crow ' + ch.op;
+            cr.textContent = ch.op.toUpperCase().padEnd(6) + ' ' +
+              (ch.ref ? '[' + ch.ref + '] ' : '') +
+              (ch.field ? (ch.field + ': ' + JSON.stringify(ch.from ?? ch.from_len ?? '') +
+                           ' → ' + JSON.stringify(ch.to ?? ch.to_len ?? ch.preview ?? ''))
+                        : ((ch.key || '').split('/').slice(-2).join('/') + ' ' +
+                           (ch.tag || '') + ' ' + (ch.name || ch.text || '')));
+            out.appendChild(cr);
+          }
+          if (!(c.diff && c.diff.changes || []).length) {
+            const none = document.createElement('div');
+            none.className = 'rhead'; none.textContent = '两版内容一致';
+            out.appendChild(none);
+          }
+        }).catch(() => {});
+      };
+      row.append(n, t, s, cmp);
       row.onclick = () => {
         replayRev = v.rev;
         currentView = 'mirror';
@@ -471,14 +506,20 @@ function loadGrants() {
         ((g.spaces || []).join(',') || '*') + ' · ' +
         (g.last_used_human ? ('用过 ' + g.last_used_human.slice(5, 16))
                            : '未用过') +
-        (g.active ? '' : ' · 已过期');
+        (g.paused ? ' · 已暂停' : (g.active ? '' : ' · 已过期'));
+      const pause = document.createElement('button');
+      pause.textContent = g.paused ? '恢复' : '暂停';
+      pause.onclick = () => req('/api/grants', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({action: g.paused ? 'resume' : 'pause', id:g.id})
+      }).then(r => r.json()).then(loadGrants);
       const btn = document.createElement('button');
       btn.textContent = '撤销';
       btn.onclick = () => req('/api/grants', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({action:'revoke', id:g.id})
       }).then(r => r.json()).then(loadGrants);
-      row.append(l, m, btn);
+      row.append(l, m, pause, btn);
       box.appendChild(row);
     });
     $('#grantInfo').textContent = rows.filter(x => x.active).length + ' 个有效授权';
