@@ -272,6 +272,11 @@ with sync_playwright() as p:
     check('本地模拟禁止快照脚本重跑',
           'allow-scripts' not in (pg.locator('#mirror').get_attribute('sandbox') or ''),
           pg.locator('#mirror').get_attribute('sandbox'))
+    # srcdoc 变更两次（回看版→最新版）后 iframe 会重新加载，
+    # 必须等内部 DOM 真正就绪，否则 fr.locator 查到的还是旧 document。
+    pg.wait_for_function("() => { const f=document.querySelector('#mirror');"
+                         " try { return f.contentDocument.querySelectorAll('li').length >= 3; }"
+                         " catch(e) { return false; } }", timeout=15000)
     fr = pg.frame_locator('#mirror')
     check('模拟页里能看到 JS 渲染内容', fr.locator('li', has_text='JS 行 1').count()>=1)
 
