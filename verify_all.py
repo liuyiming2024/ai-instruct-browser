@@ -388,7 +388,10 @@ cn = requests.get(B+'/connect',timeout=10)
 check('连接 AI 子页可访问', cn.status_code==200 and 'mcpServers' in cn.text
       and 'IB_GRANT' in cn.text and '连接 AI' in cn.text)
 with sync_playwright() as pw:
-    b = pw.chromium.launch(headless=True, args=['--no-sandbox'])
+    # CI 只 pip install playwright，没跑 playwright install：
+    # 必须复用系统 Chrome，否则会去找不存在的 headless-shell 并崩掉整个验收。
+    b = pw.chromium.launch(executable_path=CHROME, headless=True,
+                           args=['--no-sandbox'])
     c = b.new_page()
     cerr = []
     c.on('pageerror', lambda ex: cerr.append(str(ex)))
