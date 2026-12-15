@@ -1,0 +1,21 @@
+# Render Blueprint：GitHub 连接后一键建 Web Service（免银行卡）
+# 内存 512MB 是免费档硬限制，Chrome 会比较吃紧；首选仍是 hf-space/。
+services:
+  - type: web
+    name: gonglan-browser
+    runtime: docker
+    plan: free
+    region: singapore            # 出境链路较顺，可按实际改成 oregon / frankfurt
+    healthCheckPath: /api/health
+    envVars:
+      - key: IB_REQUIRE_AUTH
+        value: "1"
+      - key: IB_PORT
+        value: "10000"
+      - key: IB_DEBUG
+        sync: false               # 出问题时在 Render 面板手动设为 1
+      - key: IB_SUPABASE_URL
+        sync: false               # 填主站 Supabase 项目 URL
+      - key: IB_SUPABASE_ANON_KEY
+        sync: false               # 填 anon key（anon 是公开密钥，不是 service_role）
+    dockerfilePath: ./deploy/render/Dockerfile

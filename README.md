@@ -65,6 +65,14 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 
 开启后 `/api/*`（除 `/api/health`）都要求 `x-session` 头，服务端拿它问一次 `whoami` RPC，通过才放行（缓存 60s）；未登录返回 401 并给出 `login` 地址。AI/脚本调用时把主站登录得到的令牌放在 `x-session`，不要放进 `Authorization`（那是网关 key）。`GET /api/whoami` 可查接入状态。
 
+## 空间管理
+
+一个账号下可以有多个空间，每个空间是独立的会话与整套存档（`data/<uid>/<name>/`）。
+
+- `GET /api/spaces`：列本账号的空间，带最新版号、存档版本数、占用字节、是否正在运行。委托授权只返回自己授权范围内的空间（`*` 为全部）。
+- `POST /api/spaces {"action":"remove","name":"..."}`：清掉内存会话与磁盘存档，写一条审计；只有人或 `act` 授权可做，`read` 授权 403，`default` 不可删，越界空间 403（不会碰到别人的账号）。
+- 工作台侧栏「我的空间」可切换、删除；MCP 工具 `ib_spaces` 让 AI 先看清有哪些空间再操作，不用猜名字。
+
 ## 操作审计（谁做了什么）
 
 `data/<uid>/ops.jsonl` 记录**指令级**行为，与 `timeline.jsonl`（页面变成什么样）互补，合起来才是「每一步都有记录」：
@@ -119,6 +127,7 @@ IB_IDENTITY_URL=https://...supabase.co  IB_IDENTITY_KEY=sb_publishable_...
 | `ib_timeline` / `ib_replay` | 版本目录 / 取回某历史版完整页面 |
 | `ib_ops` | 最近操作审计（人或 AI、指令、结果、版本） |
 | `ib_compare` | 比对任意两版存档的节点级差异 |
+| `ib_spaces` | 列出可见空间及版本数、体量 |
 | `ib_whoami` | 当前接入方式与授权范围 |
 
 只做协议转换：不复制浏览器逻辑、不复制账号逻辑、不落存档；归属与范围全由服务端按 `x-grant` 判定。401/403 会翻成 AI 看得懂的提示（令牌被撤销、只读授权不能操作等）。`ib_snapshot` 会把 `nodes` 里的按钮文字补进 `interactive`，否则 AI 只看到 `e1 button` 根本不知道能点什么。
@@ -210,6 +219,7 @@ curl -X POST localhost:8765/api/open -H 'Content-Type: application/json' \
 | GET | `/api/stream?since=N` | SSE 实时变更流 |
 | GET | `/api/archive?rev=N` | 取任一版本的完整存档 JSON（含 HTML） |
 | GET | `/api/timeline?limit=80` | 版本目录（倒序、带变动摘要），见「版本时间线与回放」 |
+| GET / POST | `/api/spaces` | 空间列表 / 删除空间，见「空间管理」 |
 | GET | `/api/ops?limit=60` | 操作审计（谁下发了什么指令），见「操作审计」 |
 | GET | `/api/compare?a=N&b=M` | 两版存档的节点级差异，见「版本时间线与回放」 |
 | GET | `/api/whoami` | 当前账号接入状态（见「账号系统」） |

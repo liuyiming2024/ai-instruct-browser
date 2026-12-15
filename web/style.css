@@ -68,6 +68,11 @@ main { display:grid; grid-template-columns: 1fr 360px; gap:10px; padding:10px; h
 .orow .ov { color:var(--acc); white-space:nowrap; font-size:10px; }
 .orow .oa { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .orow.bad .oa { color:var(--del); }
+.spacelist { padding:0 10px 10px; font-size:11px; max-height:170px; overflow:auto; }
+.srow { display:flex; gap:8px; align-items:center; padding:5px 0; border-bottom:1px solid var(--line); }
+.srow .sn { font-weight:600; color:var(--acc); min-width:70px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.srow .sm { flex:1; color:var(--dim); font-size:10px; }
+.srow button { font-size:10px; padding:2px 6px; }
 .grantform { display:flex; gap:6px; padding:8px 10px; flex-wrap:wrap; align-items:center; }
 .grantform input { flex:1; min-width:110px; }
 .grantform select { font-size:11px; padding:6px 4px; }

@@ -816,7 +816,7 @@ def identity(tok):
 
 ACT_PATHS = {"/api/open", "/api/command", "/api/line"}
 READ_PATHS = {"/api/state", "/api/stream", "/api/archive", "/api/timeline",
-              "/api/compare", "/api/ops", "/api/health", "/api/whoami"}
+              "/api/compare", "/api/spaces", "/api/ops", "/api/health", "/api/whoami"}
 GRANT_LOCK = threading.Lock()
 
 
@@ -883,6 +883,56 @@ def grant_resolve(tok):
                 return dict(base, paused=True)
             return base
     return None
+
+
+def spaces_list(uid, allowed=None):
+    """列一个账号自己的空间：目录 + 每个空间的最新版本与体量。"""
+    root = os.path.join(DATA, safe_uid(uid))
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(root)
+                       if os.path.isdir(os.path.join(root, n)))
+    except Exception:
+        names = []
+    for n in names:
+        if allowed and "*" not in allowed and n not in allowed:
+            continue
+        d = os.path.join(root, n)
+        rev, title, url, versions = 0, "", "", 0
+        try:
+            with open(os.path.join(d, "latest.json"), encoding="utf-8") as f:
+                lat = json.load(f)
+            rev, title, url = lat.get("rev", 0), lat.get("title") or "", lat.get("url") or ""
+        except Exception:
+            pass
+        try:
+            with open(os.path.join(d, "timeline.jsonl"), encoding="utf-8") as f:
+                versions = sum(1 for _ in f)
+        except Exception:
+            pass
+        size = 0
+        for base, _, files in os.walk(d):
+            for fn in files:
+                try: size += os.path.getsize(os.path.join(base, fn))
+                except Exception: pass
+        out.append({"name": n, "rev": rev, "title": title, "url": url,
+                    "versions": versions, "bytes": size,
+                    "live": (safe_uid(uid) + "/" + n) in SESSIONS})
+    return out
+
+
+def space_remove(uid, name):
+    """删一个空间：内存会话 + 磁盘存档一起清掉，不碰其他账号。"""
+    key = safe_uid(uid) + "/" + safe_name(name)
+    with SESS_LOCK:
+        s = SESSIONS.pop(key, None)
+    if s:
+        try: s.cdp.close()
+        except Exception: pass
+    d = os.path.join(DATA, safe_uid(uid), safe_name(name))
+    if os.path.isdir(d):
+        shutil.rmtree(d, ignore_errors=True)
+    return key
 
 
 def ops_path(uid, space):
@@ -1038,7 +1088,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ACT_PATHS and g["scope"] != "act":
             self._send({"ok": False, "error": "read-only grant"}, 403)
             return False
-        if g["spaces"] != ["*"] and "*" not in g["spaces"] and want not in g["spaces"]:
+        # /api/spaces 自带空间集合过滤与删除时校验，别用单个 want 误拒列表查询
+        if path != "/api/spaces" and g["spaces"] != ["*"] \
+                and "*" not in g["spaces"] and want not in g["spaces"]:
             self._send({"ok": False, "error": "space not granted"}, 403)
             return False
         return True
@@ -1169,6 +1221,12 @@ class Handler(BaseHTTPRequestHandler):
                                "summary": d["summary"],
                                "a_title": sa.get("title"), "b_title": sb.get("title"),
                                "a_url": sa.get("url"), "b_url": sb.get("url")})
+
+        if p == "/api/spaces":
+            allowed = ctx["grant"]["spaces"] if ctx["grant"] else ["*"]
+            rows = spaces_list(uid, allowed)
+            return self._send({"ok": True, "account": uid,
+                               "total": len(rows), "spaces": rows})
 
         if p == "/api/ops":
             limit = max(1, min(to_int((q.get("limit") or ["60"])[0], 60), 200))
@@ -1302,6 +1360,21 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send({"ok": True, "grant": g})
                 return self._send({"ok": False, "error": "unknown action"}, 400)
 
+            if p == "/api/spaces":
+                if ctx["grant"] and ctx["grant"]["scope"] != "act":
+                    return self._send({"ok": False, "error": "read-only grant"}, 403)
+                if ctx["grant"] and "*" not in ctx["grant"]["spaces"] \
+                        and safe_name(b.get("name")) not in ctx["grant"]["spaces"]:
+                    return self._send({"ok": False, "error": "space not granted"}, 403)
+                if b.get("action") != "remove":
+                    return self._send({"ok": False, "error": "unknown action"}, 400)
+                nm = safe_name(b.get("name"))
+                if nm == "default":
+                    return self._send({"ok": False, "error": "cannot remove default"}, 400)
+                key = space_remove(uid, nm)
+                op_log(uid, nm, ctx, "remove space " + nm, True, key, None, time.time() - t)
+                return self._send({"ok": True, "removed": key})
+
             if p == "/api/open":
                 s = get_session(uid, name)
                 r = s.command("goto", url=b.get("url", ""))
@@ -1349,9 +1422,10 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     global CHROME_PORT, HEADFUL, NO_CHROME
     ap = argparse.ArgumentParser(description="纯指令网页浏览器中转站")
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--chrome-port", type=int, default=9222)
+    ap.add_argument("--host", default=os.environ.get("IB_HOST", "127.0.0.1"))
+    # 平台只给环境变量不给命令行时，IB_PORT / IB_CHROME_PORT 直接生效
+    ap.add_argument("--port", type=int, default=to_int(os.environ.get("IB_PORT"), 8765))
+    ap.add_argument("--chrome-port", type=int, default=to_int(os.environ.get("IB_CHROME_PORT"), 9222))
     ap.add_argument("--profile", help="本机模式的 Chrome 用户目录")
     ap.add_argument("--headful", action="store_true")
     ap.add_argument("--no-chrome", action="store_true", help="连已启动的 Chrome")

@@ -183,6 +183,15 @@ check('会话名做路径清洗，防目录穿越',
       and not os.path.exists(os.path.join(os.path.dirname(APP), 'evil')),
       h3['sessions'])
 
+# ---- 空间管理：列自己的空间、范围收窄、清理 ----
+sv = requests.get(B+'/api/spaces',timeout=10).json()
+check('GET /api/spaces 列出本账号空间',
+      sv.get('ok') and {'default','space2'} <= {x['name'] for x in sv.get('spaces',[])},
+      [x['name'] for x in sv.get('spaces',[])])
+check('空间列表带版本/存档数/体量/运行状态',
+      all(all(k in x for k in ('rev','versions','bytes','live')) for x in sv['spaces']),
+      str(sv['spaces'][0])[:160])
+
 # ---- AI 接入授权：委托令牌不等于账号会话 ----
 g = requests.post(B+'/api/grants', json={'action':'create','label':'验收助手',
                      'spaces':['default'],'scope':'read','days':7}, timeout=15).json()
@@ -197,6 +206,28 @@ check('只读授权禁止操作', r.status_code==403 and 'read-only' in r.json()
 r = requests.get(B+'/api/state?session=space2',headers=GH,timeout=10)
 check('授权限定空间，越界被拒', r.status_code==403 and 'space' in r.json().get('error',''), r.text[:120])
 check('授权令牌不能管理授权', requests.get(B+'/api/grants',headers=GH,timeout=10).status_code==403)
+sgr = requests.get(B+'/api/spaces',headers=GH,timeout=10).json()
+check('只读授权只看到授权内的空间',
+      sgr.get('ok') and [x['name'] for x in sgr['spaces']] == ['default'],
+      [x['name'] for x in sgr.get('spaces',[])])
+check('只读授权不能删空间',
+      requests.post(B+'/api/spaces',headers=GH,
+                    json={'action':'remove','name':'default'},timeout=10).status_code==403)
+check('默认空间不可删除',
+      requests.post(B+'/api/spaces',json={'action':'remove','name':'default'},timeout=10).status_code==400)
+# 用临时空间做删除闭环，不动既有断言依赖的空间
+requests.post(B+'/api/open?session=tempspace',
+              json={'url':'http://127.0.0.1:%d/'%TARGET_PORT}, timeout=60)
+check('临时空间出现在列表中',
+      'tempspace' in [x['name'] for x in requests.get(B+'/api/spaces',timeout=10).json()['spaces']])
+rm = requests.post(B+'/api/spaces',json={'action':'remove','name':'tempspace'},timeout=10).json()
+check('可删除非默认空间并清掉会话与磁盘',
+      rm.get('ok') and 'tempspace' not in requests.get(B+'/api/health',timeout=10).json()['sessions']
+      and 'tempspace' not in [x['name'] for x in requests.get(B+'/api/spaces',timeout=10).json()['spaces']],
+      str(rm)[:140])
+check('删空间也进操作审计',
+      any('remove space' in o['action'] for o in
+          requests.get(B+'/api/ops',timeout=10).json()['ops']))
 wi = requests.get(B+'/api/whoami',headers=GH,timeout=10).json()
 check('whoami 标明是委托接入', wi.get('via')=='grant' and wi.get('grant',{}).get('scope')=='read')
 check('授权列表不泄露令牌摘要',
@@ -250,6 +281,11 @@ with sync_playwright() as p:
           any(x in pg.locator('#grantList').inner_text() for x in ('暂停','恢复')),
           pg.locator('#grantList').inner_text()[:120])
     pg.wait_for_function("() => document.querySelectorAll('.orow').length >= 3", timeout=15000)
+    pg.wait_for_function("() => document.querySelectorAll('.srow').length >= 2", timeout=15000)
+    check('工作台显示我的空间与清理入口',
+          pg.locator('#spacelist').count()==1 and pg.locator('.srow').count()>=2
+          and pg.locator('.srow button', has_text='删除').count()>=1,
+          'rows=%d'%pg.locator('.srow').count())
     check('工作台显示人和 AI 的最近操作',
           pg.locator('#opslist').count()==1 and pg.locator('.orow').count()>=3,
           'rows=%d'%pg.locator('.orow').count())
@@ -388,7 +424,7 @@ names = [t['name'] for t in tl.get('result',{}).get('tools',[])]
 check('MCP tools/list 暴露完整指令工具',
       all(x in names for x in ('ib_open','ib_snapshot','ib_line','ib_click','ib_type',
                                'ib_state','ib_archive','ib_timeline','ib_replay',
-                               'ib_ops','ib_compare','ib_whoami')), names)
+                               'ib_ops','ib_compare','ib_spaces','ib_whoami')), names)
 _, snap = mt(3, 'ib_snapshot')
 check('MCP ib_snapshot 给出可读快照与 ref 文案',
       isinstance(snap, dict) and snap.get('rev') and
@@ -411,6 +447,10 @@ _, cpv = mt(14, 'ib_compare', {'a':1})
 check('MCP ib_compare 比对两版并给出差异',
       isinstance(cpv, dict) and cpv.get('ok') and len(cpv.get('diff',{}).get('changes',[]))>=1,
       str(cpv)[:160])
+_, spv = mt(15, 'ib_spaces', {})
+check('MCP ib_spaces 列出可见空间',
+      isinstance(spv, dict) and spv.get('ok') and len(spv.get('spaces',[]))>=1,
+      str(spv)[:160])
 _, opv = mt(13, 'ib_ops', {'limit':20})
 check('MCP ib_ops 给出操作审计',
       isinstance(opv, dict) and opv.get('ok') and len(opv.get('ops',[]))>=3,
@@ -493,6 +533,21 @@ with sync_playwright() as pw:
           'https://demo.hf.space' in cfg and 'ibg_demo_token' in cfg
           and '"mcpServers"' in cfg and len(cerr)==0, cfg[:150]+' err='+str(cerr[:1]))
     b.close()
+
+# ---------- 部署蓝图（境外无墙平台） ----------
+dp = os.path.join(APP,'deploy')
+dep_files = ['README.md','start.sh','render/render.yaml','render/Dockerfile',
+             'hf-space/Dockerfile','hf-space/README.md']
+check('无墙平台部署蓝图齐全',
+      all(os.path.isfile(os.path.join(dp,f)) for f in dep_files), dep_files)
+_rb = open(os.path.join(dp,'render','render.yaml'),encoding='utf-8').read()
+_hf = open(os.path.join(dp,'hf-space','Dockerfile'),encoding='utf-8').read()
+check('部署配置监听 0.0.0.0 且带身份闸门与 Chrome',
+      'IB_REQUIRE_AUTH' in _rb and 'IB_PORT' in _rb and 'chromium' in _hf
+      and '0.0.0.0' in _hf and '7860' in _hf)
+check('通用启动脚本按环境变量注入端口',
+      'IB_PORT' in open(os.path.join(dp,'start.sh'),encoding='utf-8').read()
+      and 'exec python3 server.py' in open(os.path.join(dp,'start.sh'),encoding='utf-8').read())
 
 # ---------- 6. CLI 版 ----------
 p = subprocess.run([sys.executable, os.path.join(APP,'instruct_browser.py'),

@@ -500,6 +500,49 @@ function loadOps() {
   }).catch(() => {});
 }
 
+/* ---------------- 我的空间：切换与清理 ---------------- */
+function loadSpaces() {
+  return req('/api/spaces').then(r => r.json()).then(d => {
+    const box = $('#spacelist');
+    const rows = d.spaces || [];
+    box.innerHTML = '';
+    $('#spaceInfo').textContent = rows.length + ' 个空间 · 仅本账号';
+    if (!rows.length) { box.textContent = '尚无空间。'; return; }
+    rows.forEach(s => {
+      const row = document.createElement('div');
+      row.className = 'srow' + (s.name === SESSION ? ' cur' : '');
+      const n = document.createElement('span');
+      n.className = 'sn'; n.textContent = s.name;
+      const m = document.createElement('span');
+      m.className = 'sm';
+      m.textContent = 'rev ' + (s.rev || 0) + ' · ' + (s.versions || 0) + ' 版 · ' +
+        (s.bytes > 1024 ? Math.round(s.bytes / 1024) + ' KB' : (s.bytes || 0) + ' B') +
+        (s.live ? ' · 运行中' : '');
+      const go = document.createElement('button');
+      go.textContent = '切换';
+      go.onclick = () => { location.search = '?session=' + encodeURIComponent(s.name); };
+      row.append(n, m, go);
+      if (s.name !== 'default') {
+        const del = document.createElement('button');
+        del.textContent = '删除';
+        del.onclick = () => {
+          if (!confirm('删除空间「' + s.name + '」及其全部存档？此操作不可恢复。')) return;
+          req('/api/spaces', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({action:'remove', name:s.name})
+          }).then(r => r.json()).then(x => {
+            if (!x.ok) { status(x.error || '删除失败', true); return; }
+            if (s.name === SESSION) { location.search = '?session=default'; return; }
+            loadSpaces(); loadOps();
+          });
+        };
+        row.append(del);
+      }
+      box.appendChild(row);
+    });
+  }).catch(() => {});
+}
+
 /* ---------------- AI 接入授权 ----------------
  * 签发的是委托令牌，不是主站账号会话：可限空间、限只读、限期限、随时撤销。 */
 function loadGrants() {
@@ -581,6 +624,7 @@ function initGrants() {
 
 initAccount();
 initGrants();
+loadSpaces();
 loadOps();
 loadFull().then(connectStream).catch(e => {
   const m = String(e && e.message || e);

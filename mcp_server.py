@@ -180,6 +180,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "limit": {"type": "integer", "description": "最多返回几条，默认 60"},
          "space": {"type": "string", "description": "只看某个空间；委托令牌只能看授权内的空间"}}}},
+    {"name": "ib_spaces",
+     "description": "列出当前接入可见的空间及各空间的最新版本、存档数、占用体量。"
+                    "换空间前先看有哪些，别猜名字。",
+     "inputSchema": {"type": "object", "properties": {}}},
     {"name": "ib_whoami",
      "description": "查看当前接入方式、归属账号、授权范围与有效期。",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -240,6 +244,8 @@ def call_tool(name, args):
         if args.get("space"):
             p["space"] = args["space"]
         ok, d = api("GET", "/api/ops", params=p)
+    elif name == "ib_spaces":
+        ok, d = api("GET", "/api/spaces")
     elif name == "ib_whoami":
         ok, d = api("GET", "/api/whoami")
     else:
