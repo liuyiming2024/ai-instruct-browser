@@ -675,7 +675,8 @@ def get_browser(uid):
             dbg("get_browser chrome started", uid=uid, port=port,
                 pid=(proc.pid if proc else None), profile=profile)
         ready = False
-        for i in range(100):
+        # CI 上 Chrome 冷启动偶发要 15s 以上；给到 36s，且每次都记诊断。
+        for i in range(240):
             try:
                 requests.get("http://127.0.0.1:%d/json/version" % port, timeout=0.5)
                 ready = True

@@ -68,7 +68,7 @@ for _ in range(60):
     except Exception: time.sleep(.3)
 else:
     print('SERVER DID NOT START'); sys.exit(1)
-check('服务启动 /api/health', requests.get(B+'/api/health').json()['ok'])
+check('服务启动 /api/health', requests.get(B+'/api/health').json().get('ok'))
 
 # ---------- 3. 全 API ----------
 r = requests.post(B+'/api/open', json={'url':'http://127.0.0.1:%d/'%TARGET_PORT}, timeout=60).json()
@@ -77,7 +77,7 @@ check('POST /api/open 转接别的网页', r.get('ok') and (r.get('state') or {}
 check('存档拿到渲染后 refs', set((r.get('state') or {}).get('refs') or {}) >= {'e1','e2'}, list(((r.get('state') or {}).get('refs') or {})))
 
 f = requests.get(B+'/api/state?full=1', timeout=20).json()
-check('GET /api/state?full=1 全量节点', f['ok'] and len(f['state']['nodes']) >= 9,
+check('GET /api/state?full=1 全量节点', f.get('ok') and len((f.get('state') or {}).get('nodes') or []) >= 9,
       'nodes=%d'%len(f['state']['nodes']))
 check('JS 延迟渲染内容进首屏存档', 'JS 行 1' in (f['state'].get('text') or ''))
 
@@ -87,17 +87,17 @@ check('GET /api/archive 完整 HTML + ref 标记', bool(a.get('html')) and set(r
       'html_len=%d refs=%s'%(len(a.get('html') or ''), refs))
 
 c = requests.post(B+'/api/command', json={'line':'click e1'}, timeout=30).json()
-check('POST /api/command 纯文本指令', c['ok'] and c['out'].startswith('CLICKED'), c['out'])
+check('POST /api/command 纯文本指令', c.get('ok') and str(c.get('out','')).startswith('CLICKED'), c.get('out'))
 check('指令响应直接带增量 diff', c['diff']['op']=='diff' and len(c['diff']['changes'])>0,
       c['diff']['summary'])
 check('diff 不重传整页', all('html' not in x for x in c['diff']['changes']))
 
 t = requests.post(B+'/api/command',
                   json={'cmd':'type','ref':'e2','text':'来自指令的文本'}, timeout=30).json()
-check('结构化指令 type', t['out'].startswith('TYPED'))
+check('结构化指令 type', str(t.get('out','')).startswith('TYPED'), t.get('out'))
 e = requests.post(B+'/api/command',
                   json={'line':'eval document.getElementById("echo").innerText'}, timeout=30).json()
-check('eval 读回真实 Chrome 状态', '来自指令的文本' in e['out'], e['out'])
+check('eval 读回真实 Chrome 状态', '来自指令的文本' in str(e.get('out','')), e.get('out'))
 
 s = requests.get(B+'/api/state?since=1', timeout=20).json()
 check('GET /api/state?since=N 只回增量', s['mode']=='diff' and s['diff_count']>=2,
@@ -175,7 +175,7 @@ h2 = requests.get(B+'/api/health',timeout=10).json()
 check('不同空间是独立会话', r2.get('ok') and 'default' in h2['sessions']
       and 'space2' in h2['sessions'], h2['sessions'])
 st2 = requests.get(B+'/api/state?session=space2',timeout=10).json()
-check('空间间存档互不串号', st2['ok'] and '合规示例站' in (st2['state'].get('text') or ''))
+check('空间间存档互不串号', st2.get('ok') and '合规示例站' in ((st2.get('state') or {}).get('text') or ''))
 requests.get(B+'/api/state?session=..%2F..%2Fevil',timeout=10)
 h3 = requests.get(B+'/api/health',timeout=10).json()
 check('会话名做路径清洗，防目录穿越',
@@ -288,7 +288,7 @@ with sync_playwright() as p:
     pg.wait_for_timeout(1600)
     ev = requests.post(B+'/api/command',
         json={'line':'eval document.getElementById("echo").innerText'}, timeout=30).json()
-    check('模拟页输入回传成 type 指令', '本地模拟输入' in ev['out'], ev['out'])
+    check('模拟页输入回传成 type 指令', '本地模拟输入' in str(ev.get('out','')), ev.get('out'))
 
     # 视图切换 + 变更流
     pg.locator('.tab[data-view="tree"]').click()
