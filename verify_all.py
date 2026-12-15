@@ -253,17 +253,6 @@ with sync_playwright() as p:
     check('工作台显示人和 AI 的最近操作',
           pg.locator('#opslist').count()==1 and pg.locator('.orow').count()>=3,
           'rows=%d'%pg.locator('.orow').count())
-    pg.locator('.orow').first.click()
-    pg.wait_for_function("() => document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
-    check('点操作记录可回看它产生的那一版',
-          pg.locator('#liveBtn').is_visible()
-          and 'rev ' in pg.locator('#mirrorNote').inner_text(),
-          pg.locator('#mirrorNote').inner_text())
-    pg.locator('#liveBtn').click()
-    # 恢复是异步的：loadFull→renderMirror 完成前 srcdoc 还是回看版，
-    # 必须等最新版内容回来，否则后续「模拟页里能看到 JS 渲染内容」会误判。
-    pg.wait_for_function("() => (document.querySelector('#mirror')?.srcdoc || '').includes('JS 行 1')",
-                         timeout=15000)
     check('本地模拟视图默认展示', pg.locator('#mirrorWrap').is_visible())
     pg.wait_for_function("() => document.querySelector('#mirror')?.srcdoc?.length > 200", timeout=15000)
     srcdoc = pg.evaluate("document.querySelector('#mirror').srcdoc")
@@ -330,6 +319,16 @@ with sync_playwright() as p:
     pg.locator('#liveBtn').click()
     pg.wait_for_function("() => !document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
     check('回到最新恢复实时模式', pg.locator('#liveBtn').is_hidden())
+    # 操作记录→版本联动放在最后：它会两次改 srcdoc 触发 iframe 重载，
+    # 放在前面会干扰「模拟页里能看到 JS 渲染内容」等既有断言。
+    pg.locator('.orow').first.click()
+    pg.wait_for_function("() => document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
+    check('点操作记录可回看它产生的那一版',
+          pg.locator('#liveBtn').is_visible()
+          and 'rev ' in pg.locator('#mirrorNote').inner_text(),
+          pg.locator('#mirrorNote').inner_text())
+    pg.locator('#liveBtn').click()
+    pg.wait_for_function("() => !document.querySelector('#mirrorNote').textContent.includes('回放')", timeout=15000)
 
     # 发布页
     pp = br.new_page(viewport={'width':390,'height':844})
